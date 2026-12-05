@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -85,6 +86,7 @@ public class TouchService extends AccessibilityService implements Server.Handler
 
     @Override public void tap(float x, float y) {
         lastUpdate = SystemClock.uptimeMillis();
+        if (Build.VERSION.SDK_INT < 24) return;  // Android can only inject taps from 7.0 on
         main.post(() -> {
             DisplayMetrics dm = new DisplayMetrics();
             wm.getDefaultDisplay().getRealMetrics(dm);

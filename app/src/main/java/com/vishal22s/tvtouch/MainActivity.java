@@ -2,6 +2,7 @@ package com.vishal22s.tvtouch;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.Gravity;
@@ -40,8 +41,12 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         String ip = ip();
+        if (Build.VERSION.SDK_INT < 24) {
+            info.setText("This TV runs Android " + Build.VERSION.RELEASE + ".\n\nTapping the screen needs Android 7.0 or newer, so TV Touch can't tap on this TV.");
+            return;
+        }
         info.setText(TouchService.running
-                ? "TV Touch is ON ✅\n\nOn your iPad, open Safari and go to:\n\nhttps://" + ip + ":" + TouchService.PORT
+                ? "TV Touch is ON ✅  (Android " + Build.VERSION.RELEASE + ")\n\nOn your iPad, open Safari and go to:\n\nhttps://" + ip + ":" + TouchService.PORT
                   + "\n\nSafari will warn that the connection is not private.\nTap Show Details → visit this website → Visit Website."
                 : "TV Touch is OFF\n\nPress the button below, choose \"TV Touch\" and turn it on.\nThen come back to this screen.");
     }
