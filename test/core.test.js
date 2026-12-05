@@ -1,0 +1,25 @@
+// Run: node test/core.test.js  — checks calibration maths and the 2-second hold logic from index.html
+const fs = require('fs'), assert = require('assert');
+const html = fs.readFileSync(__dirname + '/../app/src/main/assets/index.html', 'utf8');
+const core = html.split('// CORE-START')[1].replace(/^.*\n/, '').split('// CORE-END')[0];
+const { TARGETS, homography, applyH, makeDwell } = new Function(core + 'return {TARGETS, homography, applyH, makeDwell};')();
+const near = (a, b) => assert(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
+
+// A tilted, perspective-skewed view of the TV, like a camera off to one side.
+const cam = [[0.30, 0.20], [0.75, 0.28], [0.70, 0.70], [0.32, 0.80]];
+const H = homography(cam, TARGETS);
+cam.forEach(([x, y], i) => { const [u, v] = applyH(H, x, y); near(u, TARGETS[i][0]); near(v, TARGETS[i][1]); });
+const [cu, cv] = applyH(H, ...applyH(homography(TARGETS, cam), 0.5, 0.5)); near(cu, 0.5); near(cv, 0.5);
+assert.strictEqual(homography([[0, 0], [1, 1], [2, 2], [3, 3]], TARGETS), null, 'collinear points rejected');
+
+const d = makeDwell(2000, 0.025, 9 / 16);
+assert.strictEqual(d(0.5, 0.5, 0).p, 0);
+assert(!d(0.51, 0.5, 1000).click && Math.abs(d(0.505, 0.5, 1000).p - 0.5) < 1e-9, 'small shake keeps counting');
+let r = d(0.5, 0.5, 2000); assert(r.click && r.x === 0.5, 'clicks after 2 s');
+assert(!d(0.5, 0.5, 5000).click, 'no repeat click while still holding');
+d(0.8, 0.5, 5100);                                   // move away -> re-armed
+assert(!d(0.8, 0.5, 6000).click && d(0.8, 0.5, 7100).click, 'clicks again at new spot');
+d(0.2, 0.2, 8000); d(0.4, 0.2, 9000);                // big move resets timer
+assert(!d(0.4, 0.2, 10500).click && d(0.4, 0.2, 11000).click, 'timer restarts after moving');
+d(0.3, 0.3, 12000); d(null); assert(!d(0.3, 0.3, 13500).click, 'losing the hand resets');
+console.log('core tests passed');

@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TV Touch</title>
+<style>
+  body { margin: 0; font: 18px -apple-system, system-ui, sans-serif; background: #111; color: #eee; text-align: center; }
+  #msg { font-size: 22px; margin: 14px; min-height: 2.6em; }
+  button { font-size: 20px; padding: 12px 22px; margin: 6px; border: 0; border-radius: 12px; background: #1e88e5; color: #fff; }
+  button:disabled { opacity: .5; }
+  #wrap { position: relative; display: inline-block; max-width: 100%; }
+  video, canvas { display: block; max-width: 100%; max-height: 72vh; }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  small { color: #999; display: block; margin: 8px; }
+</style>
+</head>
+<body>
+<div id="msg">Place the iPad so its back camera sees the whole TV, then tap Start.</div>
+<button id="start">Start</button>
+<button id="recal" hidden>Calibrate again</button>
+<div id="wrap"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+<small>Hold your finger still on the TV for 2 seconds to tap. Keep this page open; the iPad will stay awake.</small>
+
+<script>
+// CORE-START (pure logic, tested with node)
+const TARGETS = [[.1, .1], [.9, .1], [.9, .9], [.1, .9]]; // must match CursorView.TARGETS
+
+// 3x3 perspective transform taking 4 src points to 4 dst points (camera view -> TV screen).
+function homography(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  for (let c = 0; c < 8; c++) {           // Gaussian elimination with pivoting
+    let p = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    if (Math.abs(A[p][c]) < 1e-12) return null; // points in a line: bad calibration
+    [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+    for (let r = 0; r < 8; r++) if (r !== c) {
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k];
+      b[r] -= f * b[c];
+    }
+  }
+  const h = b.map((v, i) => v / A[i][i]);
+  return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1];
+}
+
+function applyH(H, x, y) {
+  const w = H[6] * x + H[7] * y + H[8];
+  return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
+}
+
+// "Hold still for `hold` ms within `radius` = click". After a click the finger must move or leave before the next one.
+function makeDwell(hold, radius, aspect) {
+  let ax = 0, ay = 0, start = null, armed = true;
+  return function step(x, y, t) {
+    if (x == null) { start = null; armed = true; return { p: 0 }; }
+    if (start === null || Math.hypot(x - ax, (y - ay) * aspect) > radius) {
+      ax = x; ay = y; start = t; armed = true;
+    }
+    if (!armed) return { p: 0 };
+    const p = Math.min(1, (t - start) / hold);
+    if (p >= 1) { armed = false; return { p: 1, click: true, x: ax, y: ay }; }
+    return { p };
+  };
+}
+// CORE-END
+
+if (typeof window !== 'undefined') main();
+
+function main() {
+  const HOLD = 2000;
+  const $ = id => document.getElementById(id);
+  const video = $('video'), canvas = $('overlay'), ctx = canvas.getContext('2d');
+  const say = t => { $('msg').textContent = t; };
+
+  let H = null, calPts = [], calStep = -1;      // calStep 0..3 while calibrating, -1 when running
+  let dwell, sx = null, sy = null, busy = false, lastSend = 0, failed = false;
+  try { const s = JSON.parse(localStorage.getItem('tvtouch')); if (s && s.H) { H = s.H; calPts = s.pts; } } catch (e) {}
+
+  function send(path, force) {
+    const now = performance.now();
+    if (!force && (busy || now - lastSend < 40)) return;  // ~25 updates/s, never pile up
+    busy = true; lastSend = now;
+    fetch(path, { cache: 'no-store' })
+      .then(() => { if (failed) { failed = false; say(calStep >= 0 ? calText() : runText); } })
+      .catch(() => { failed = true; say('Cannot reach the TV. Is the TV Touch app on and on the same Wi-Fi?'); })
+      .finally(() => { busy = false; });
+  }
+  const r = v => v.toFixed(4);
+  const runText = 'Ready ✅ Touch the TV and hold still for 2 seconds to tap.';
+  const calText = () => `Calibration ${calStep + 1} of 4: touch the red dot on the TV and hold still for 2 seconds.`;
+
+  function startCalibration() {
+    calStep = 0; calPts = [];
+    dwell = makeDwell(HOLD, 0.012, video.videoHeight / video.videoWidth); // radius in camera units: finger is small at a distance
+    say(calText());
+  }
+  function startRunning() {
+    calStep = -1; sx = sy = null;
+    dwell = makeDwell(HOLD, 0.025, 9 / 16); // radius in TV widths (~50 px on a 1080p TV)
+    say(runText);
+  }
+
+  function onFinger(tip, now) {   // tip: [x,y] in camera 0..1, or null
+    if (calStep >= 0) {
+      const d = tip ? dwell(tip[0], tip[1], now) : dwell(null);
+      send(`/s?x=-1&y=-1&p=${r(d.p)}&t=${calStep}`, d.click);
+      if (d.click) {
+        calPts.push([d.x, d.y]);
+        calStep++;
+        if (calStep === 4) {
+          H = homography(calPts, TARGETS);
+          if (!H) { say('Calibration failed (points too close). Starting again.'); startCalibration(); return; }
+          try { localStorage.setItem('tvtouch', JSON.stringify({ H, pts: calPts })); } catch (e) {}
+          send('/s?x=-1&y=-1&p=0&t=-1', true);
+          startRunning();
+        } else say(calText());
+      }
+      return;
+    }
+    let pt = tip && applyH(H, tip[0], tip[1]);
+    if (pt && (pt[0] < -0.05 || pt[0] > 1.05 || pt[1] < -0.05 || pt[1] > 1.05)) pt = null; // finger is off the TV
+    if (!pt) { sx = sy = null; dwell(null); send('/s?x=-1&y=-1&p=0&t=-1'); return; }
+    const x = Math.min(1, Math.max(0, pt[0])), y = Math.min(1, Math.max(0, pt[1]));
+    sx = sx === null ? x : sx * 0.5 + x * 0.5;   // smooth out hand shake
+    sy = sy === null ? y : sy * 0.5 + y * 0.5;
+    const d = dwell(sx, sy, now);
+    if (d.click) send(`/c?x=${r(d.x)}&y=${r(d.y)}`, true);
+    else send(`/s?x=${r(sx)}&y=${r(sy)}&p=${r(d.p)}&t=-1`);
+  }
+
+  function draw(tip) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const W = canvas.width, Hh = canvas.height;
+    if (calPts.length) {
+      ctx.strokeStyle = '#4caf50'; ctx.lineWidth = 4; ctx.beginPath();
+      calPts.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * Hh) : ctx.moveTo(x * W, y * Hh));
+      if (calPts.length === 4) ctx.closePath();
+      ctx.stroke();
+    }
+    if (tip) { ctx.fillStyle = '#ff1744'; ctx.beginPath(); ctx.arc(tip[0] * W, tip[1] * Hh, 10, 0, 7); ctx.fill(); }
+  }
+
+  async function start() {
+    $('start').disabled = true;
+    say('Starting camera…');
+    try {
+      video.srcObject = await navigator.mediaDevices.getUserMedia({
+        audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+      await video.play();
+    } catch (e) {
+      say('Camera blocked. Allow camera access for this site in Safari (aA menu → Website Settings), then reload.');
+      $('start').disabled = false; return;
+    }
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    try { await navigator.wakeLock.request('screen'); } catch (e) {}  // keep the iPad awake (iPadOS 16.4+)
+
+    say('Loading hand tracking (first time takes a few seconds)…');
+    let hands;
+    try {
+      const { FilesetResolver, HandLandmarker } =
+        await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+      const files = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+      const opts = delegate => ({
+        baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate },
+        runningMode: 'VIDEO', numHands: 1, minHandDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+      try { hands = await HandLandmarker.createFromOptions(files, opts('GPU')); }
+      catch (e) { hands = await HandLandmarker.createFromOptions(files, opts('CPU')); }
+    } catch (e) {
+      say('Could not load hand tracking. The iPad needs internet the first time. Reload to try again.');
+      $('start').disabled = false; return;
+    }
+
+    $('start').hidden = true; $('recal').hidden = false;
+    if (H) startRunning(); else startCalibration();
+
+    let lastTime = -1;
+    (function loop() {
+      if (video.currentTime !== lastTime) {
+        lastTime = video.currentTime;
+        const now = performance.now();
+        const res = hands.detectForVideo(video, now);
+        const lm = res.landmarks && res.landmarks[0];
+        const tip = lm ? [lm[8].x, lm[8].y] : null;  // landmark 8 = index fingertip
+        onFinger(tip, now);
+        draw(tip);
+      }
+      requestAnimationFrame(loop);
+    })();
+  }
+
+  $('start').onclick = start;
+  $('recal').onclick = startCalibration;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') navigator.wakeLock?.request('screen').catch(() => {});
+  });
+}
+</script>
+</body>
+</html>

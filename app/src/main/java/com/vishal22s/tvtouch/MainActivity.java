@@ -1,0 +1,57 @@
+package com.vishal22s.tvtouch;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Collections;
+
+/** Setup screen: tells you to switch the service on and which address to open on the iPad. */
+public class MainActivity extends Activity {
+    private TextView info;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setPadding(80, 60, 80, 60);
+        info = new TextView(this);
+        info.setTextSize(24);
+        info.setLineSpacing(0, 1.3f);
+        Button open = new Button(this);
+        open.setText("Open Accessibility settings");
+        open.setTextSize(22);
+        open.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        root.addView(info);
+        root.addView(open);
+        setContentView(root);
+        open.requestFocus();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        String ip = ip();
+        info.setText(TouchService.running
+                ? "TV Touch is ON ✅\n\nOn your iPad, open Safari and go to:\n\nhttps://" + ip + ":" + TouchService.PORT
+                  + "\n\nSafari will warn that the connection is not private.\nTap Show Details → visit this website → Visit Website."
+                : "TV Touch is OFF\n\nPress the button below, choose \"TV Touch\" and turn it on.\nThen come back to this screen.");
+    }
+
+    private static String ip() {
+        try {
+            for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces()))
+                for (InetAddress a : Collections.list(n.getInetAddresses()))
+                    if (a instanceof Inet4Address && !a.isLoopbackAddress() && a.isSiteLocalAddress()) return a.getHostAddress();
+        } catch (Exception ignored) { }
+        return "<TV IP address: Settings → Network>";
+    }
+}
