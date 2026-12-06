@@ -8,10 +8,8 @@ import android.graphics.RectF;
 import android.os.SystemClock;
 import android.view.View;
 
-/** Transparent full-screen layer: the finger cursor, gesture labels, and the calibration targets. */
+/** Transparent full-screen layer: the finger cursor, gesture labels, and the white calibration screen. */
 public class CursorView extends View {
-    // Must match TARGETS in index.html.
-    static final float[][] TARGETS = {{.1f, .1f}, {.9f, .1f}, {.9f, .9f}, {.1f, .9f}};
 
     private float x = -1, y = -1, p;
     private int t = -1;
@@ -58,29 +56,9 @@ public class CursorView extends View {
 
     @Override protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight(), u = h / 1080f;  // scale with screen size
-        if (t == 8 || t == 9) {  // auto-zoom: iPad compares a black and a white frame to find the TV
-            c.drawColor(t == 9 ? Color.WHITE : Color.BLACK);
+        if (t == 9) {  // calibration: plain white screen so its edges are easy to see in the camera
+            c.drawColor(Color.WHITE);
             return;
-        }
-        if (t == 14) {  // calibration marker: one small white square on black at (x, y)
-            c.drawColor(Color.BLACK);
-            float half = h * .04f, cx = x * w, cy = y * h;
-            fill.setColor(Color.WHITE);
-            c.drawRect(cx - half, cy - half, cx + half, cy + half, fill);
-            return;
-        }
-        if (t >= 0 && t < 4) {
-            float cx = TARGETS[t][0] * w, cy = TARGETS[t][1] * h;
-            c.drawColor(0x88000000);
-            fill.setColor(0xFFE53935);
-            c.drawCircle(cx, cy, 40 * u, fill);
-            stroke.setColor(Color.WHITE);
-            stroke.setStrokeWidth(5 * u);
-            c.drawLine(cx - 60 * u, cy, cx + 60 * u, cy, stroke);
-            c.drawLine(cx, cy - 60 * u, cx, cy + 60 * u, stroke);
-            ring(c, cx, cy, 75 * u, 0xFF4CAF50, u);
-            text.setTextSize(44 * u);
-            c.drawText("Calibration " + (t + 1) + " of 4: touch the red dot and hold still", w / 2, h / 2, text);
         }
         if (x >= 0) {
             float cx = x * w, cy = y * h;

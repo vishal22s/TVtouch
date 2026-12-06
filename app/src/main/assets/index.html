@@ -11,7 +11,7 @@
   button:disabled { opacity: .5; }
   #wrap { position: relative; display: inline-block; max-width: 100%; }
   video, canvas { display: block; max-width: 100%; max-height: 72vh; }
-  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  canvas { touch-action: none; position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
   canvas.zoomed { position: absolute; width: auto; height: auto; max-width: 100%; max-height: 72vh; left: 50%; transform: translateX(-50%); }
   #wrap { min-height: 40vh; }
   small { color: #999; display: block; margin: 8px; }
@@ -20,16 +20,19 @@
 <body>
 <div id="msg">Place the iPad so its back camera sees the whole TV, then tap Start.</div>
 <button id="start">Start</button>
-<button id="recal" hidden>Calibrate again</button>
+<button id="recal" hidden>Calibrate</button>
 <button id="tut" hidden>Tutorial</button>
 <button id="cam" hidden>Switch camera</button>
+<button id="done" hidden>Done</button>
+<button id="cancel" hidden>Cancel</button>
 <button id="skip" hidden>Skip step</button>
 <div id="wrap"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
-<small>☝️ Point = move cursor · 🤏 Pinch & let go = open · 🤏 Pinch & drag = arrow keys · 🖐️ Open-hand swipe: ← Back, → Home, ↑ Volume +, ↓ Volume −. The preview shows the zoomed TV area. Keep this page open; the iPad will stay awake.</small>
+<small>☝️ Point = move cursor · 🤏 Pinch & let go = open · 🤏 Pinch & drag = arrow keys · 🖐️ Open-hand swipe: ← Back, → Home, ↑ Volume +, ↓ Volume −. Calibrate: drag the 4 circles onto the TV's screen corners. Keep this page open; the iPad will stay awake.</small>
 
 <script>
 // CORE-START (pure logic, tested with node)
-const TARGETS = [[.1, .1], [.9, .1], [.9, .9], [.1, .9]]; // must match CursorView.TARGETS
+const TARGETS = [[.1, .1], [.9, .1], [.9, .9], [.1, .9]]; // reference points the calibration is stored as
+const UNIT = [[0, 0], [1, 0], [1, 1], [0, 1]];               // TV screen corners: top-left, top-right, bottom-right, bottom-left
 
 // 3x3 perspective transform taking 4 src points to 4 dst points (camera view -> TV screen).
 function homography(src, dst) {
@@ -59,43 +62,6 @@ function applyH(H, x, y) {
   return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
 }
 
-// "Hold still for `hold` ms within `radius` = click". After a click the finger must move or leave before the next one,
-// unless `repeat` is set (control-bar buttons): then holding keeps pressing every `hold` ms.
-function makeDwell(hold, radius, aspect, repeat) {
-  let ax = 0, ay = 0, start = null, armed = true;
-  return function step(x, y, t) {
-    if (x == null) { start = null; armed = true; return { p: 0 }; }
-    if (start === null || Math.hypot(x - ax, (y - ay) * aspect) > radius) {
-      ax = x; ay = y; start = t; armed = true;
-    }
-    if (!armed) return { p: 0 };
-    const p = Math.min(1, (t - start) / hold);
-    if (p >= 1) { if (repeat) start = t; else armed = false; return { p: 1, click: true, x: ax, y: ay }; }
-    return { p };
-  };
-}
-// Auto-zoom: find the TV as the area that got much brighter between a black and a white TV frame.
-// a, b: RGBA pixel arrays (w*h*4). Returns {x,y,w,h} in 0..1 with a margin, or null if not found.
-function brightBox(a, b, w, h, margin) {
-  const rows = new Array(h).fill(0), cols = new Array(w).fill(0);
-  let total = 0;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = (y * w + x) * 4;
-    const d = (b[i] + b[i + 1] + b[i + 2] - a[i] - a[i + 1] - a[i + 2]) / 3;
-    if (d > 40) { rows[y]++; cols[x]++; total++; }
-  }
-  if (total < w * h * 0.01) return null;  // TV not visible or didn't flash
-  const span = (arr) => {  // keep rows/cols with at least half the strongest count: ignores reflections and noise
-    const m = Math.max(...arr); let lo = -1, hi = -1;
-    arr.forEach((v, i) => { if (v >= m * 0.5) { if (lo < 0) lo = i; hi = i; } });
-    return [lo, hi + 1];
-  };
-  const [x0, x1] = span(cols), [y0, y1] = span(rows);
-  const mx = (x1 - x0) / w * margin, my = (y1 - y0) / h * margin;
-  const X0 = Math.max(0, x0 / w - mx), Y0 = Math.max(0, y0 / h - my);
-  const X1 = Math.min(1, x1 / w + mx), Y1 = Math.min(1, y1 / h + my);
-  return { x: X0, y: Y0, w: X1 - X0, h: Y1 - Y0 };
-}
 // Hand shape from MediaPipe landmarks (x,y already in pixels). 0 wrist, 4 thumb tip, 8 index tip, 9 middle knuckle.
 function handPose(L) {
   const d = (i, j) => Math.hypot(L[i].x - L[j].x, L[i].y - L[j].y);
@@ -148,69 +114,7 @@ function makeGestures(o) {
     return out;
   };
 }
-// Best-fit homography over many point pairs (least squares), dropping outliers (e.g. a reflection) and refitting.
-// Returns { H, err (mean error in dst units), used (indices kept) } or null.
-function fitHomography(src, dst) {
-  const solve = (idx) => {
-    const M = Array.from({ length: 8 }, () => new Array(9).fill(0));   // normal equations [AtA | Atb]
-    idx.forEach(i => {
-      const [x, y] = src[i], [u, v] = dst[i];
-      [[x, y, 1, 0, 0, 0, -u * x, -u * y, u], [0, 0, 0, x, y, 1, -v * x, -v * y, v]].forEach(r => {
-        for (let a = 0; a < 8; a++) for (let b = 0; b < 9; b++) M[a][b] += r[a] * r[b];
-      });
-    });
-    for (let c = 0; c < 8; c++) {
-      let p = c;
-      for (let r = c + 1; r < 8; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
-      if (Math.abs(M[p][c]) < 1e-12) return null;
-      [M[c], M[p]] = [M[p], M[c]];
-      for (let r = 0; r < 8; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k < 9; k++) M[r][k] -= f * M[c][k]; }
-    }
-    return [...M.map((row, i) => row[8] / row[i]), 1];
-  };
-  const errs = (H) => src.map(([x, y], i) => { const [u, v] = applyH(H, x, y); return Math.hypot(u - dst[i][0], v - dst[i][1]); });
-  let used = src.map((_, i) => i);
-  if (used.length < 4) return null;
-  let H = solve(used);
-  for (let pass = 0; H && pass < 3; pass++) {
-    const e = errs(H), sorted = used.map(i => e[i]).sort((a, b) => a - b), med = sorted[sorted.length >> 1];
-    const keep = used.filter(i => e[i] <= Math.max(0.01, med * 3));
-    if (keep.length === used.length || keep.length < 6) break;
-    used = keep; H = solve(used);
-  }
-  if (!H) return null;
-  const e = errs(H);
-  return { H, err: used.reduce((acc, i) => acc + e[i], 0) / used.length, used };
-}
 
-// Centre of the small white marker the TV showed: the pixels that brightened most between a black frame (a) and the
-// marker frame (b). Two passes: find the bright spot, then average only near it (ignores reflections elsewhere).
-// Returns [x, y] in 0..1, or null if no clear marker.
-function blobCenter(a, b, w, h) {
-  const diff = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) diff[i] = (b[i * 4] + b[i * 4 + 1] + b[i * 4 + 2] - a[i * 4] - a[i * 4 + 1] - a[i * 4 + 2]) / 3;
-  const sample = []; for (let i = 0; i < diff.length; i += 37) sample.push(diff[i]);
-  sample.sort((p, q) => p - q);
-  const shift = sample[sample.length >> 1];   // camera exposure change moves the whole picture: remove it
-  let max = 0;
-  for (let i = 0; i < diff.length; i++) { diff[i] -= shift; if (diff[i] > max) max = diff[i]; }
-  if (max < 50) return null;   // marker not visible
-  let strong = 0;
-  for (let i = 0; i < diff.length; i++) if (diff[i] > max * 0.7) strong++;
-  if (strong > diff.length * 0.02) return null;   // change spread over the picture: not a small marker
-  const centroid = (thr, cx, cy, r) => {
-    let sx = 0, sy = 0, n = 0;
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      if (diff[y * w + x] < thr) continue;
-      if (r && Math.hypot((x + .5) / w - cx, ((y + .5) / h - cy) * h / w) > r) continue;
-      sx += x + .5; sy += y + .5; n++;
-    }
-    return n ? [sx / n / w, sy / n / h, n] : null;
-  };
-  const rough = centroid(max * 0.7);
-  const fine = rough && centroid(max * 0.4, rough[0], rough[1], 0.08);
-  return fine && fine[2] >= 6 ? [fine[0], fine[1]] : null;
-}
 
 // Straightened view: TV coords -m..1+m map to 0..1 of the warped image, so the hand can be seen around the TV too.
 const FLAT_M = 0.25;
@@ -221,14 +125,13 @@ const toFlat = v => (v + FLAT_M) / (1 + 2 * FLAT_M);
 if (typeof window !== 'undefined') main();
 
 function main() {
-  const HOLD = 2000;
   const $ = id => document.getElementById(id);
   const video = $('video'), canvas = $('overlay'), ctx = canvas.getContext('2d');
   const say = t => { $('msg').textContent = t; };
 
   let H = null, calPts = [], calStep = -1, zoom = null;  // zoom: TV area of the camera image, {x,y,w,h} 0..1
-  const crop = document.createElement('canvas'), cctx = crop.getContext('2d', { willReadFrequently: true });      // calStep 0..3 while calibrating, -1 when running
-  let dwell, gestures, sx = null, sy = null, busy = false, lastSend = 0, failed = false;
+  const crop = document.createElement('canvas'), cctx = crop.getContext('2d', { willReadFrequently: true });      // calStep -4 while placing corners, -1 when running
+  let gestures, sx = null, sy = null, busy = false, lastSend = 0, failed = false;
   // Each camera has its own calibration ('tvtouch' = back camera, saved before camera switching existed).
   let facing = 'environment';
   try { facing = localStorage.getItem('tvtouch-cam') || 'environment'; } catch (e) {}
@@ -250,13 +153,12 @@ function main() {
     if (!force && (busy || now - lastSend < 40)) return;  // ~25 updates/s, never pile up
     busy = true; lastSend = now;
     fetch(path, { cache: 'no-store' })
-      .then(() => { if (failed) { failed = false; say(calStep >= 0 ? calText() : runText); } })
+      .then(() => { if (failed) { failed = false; say(runText); } })
       .catch(() => { failed = true; say('Cannot reach the TV. Is the TV Touch app on and on the same Wi-Fi?'); })
       .finally(() => { busy = false; });
   }
   const r = v => v.toFixed(4);
   const runText = 'Ready ✅ Point to move · Pinch to open · Pinch+drag to move around · Open-hand swipe ← Back, → Home, ↑↓ Volume';
-  const calText = () => `Calibration ${calStep + 1} of 4: touch the red dot on the TV and hold still for 2 seconds.`;
 
   // ---- Straighten: GPU warp of each camera frame so the TV looks flat and front-on ----
   const flat = document.createElement('canvas');
@@ -303,97 +205,54 @@ function main() {
   }
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  function grab() {
-    const w = 640, h = Math.round(640 * video.videoHeight / video.videoWidth);   // finer grid = more exact markers
-    crop.width = w; crop.height = h;
-    cctx.drawImage(video, 0, 0, w, h);
-    return { d: cctx.getImageData(0, 0, w, h).data, w, h };
+  // ---- Calibration: drag 4 handles onto the TV screen corners in the camera picture (TV shows white meanwhile) ----
+  let corners = null, dragging = -1, beforeEdit = null;
+  function startCalibration() {
+    beforeEdit = { H, calPts: calPts.slice(), zoom };
+    corners = H && calPts.length === 4
+      ? UNIT.map(([u, v]) => applyH(homography(TARGETS, calPts), u, v))          // start from the last calibration
+      : [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]];
+    calStep = -4; tut = null;
+    ['recal', 'tut', 'cam', 'skip'].forEach(id => $(id).hidden = true);
+    $('done').hidden = false; $('cancel').hidden = false;
+    say('Drag the 4 circles onto the 4 corners of the TV screen (the white rectangle), then tap Done.');
   }
-  async function findTV() {
-    say('Finding the TV… (it will flash black and white)');
-    calStep = -2;  // pauses finger tracking
-    try {
-      await fetch('/s?x=-1&y=-1&p=0&t=8', { cache: 'no-store' }); await sleep(800);
-      const dark = grab();
-      await fetch('/s?x=-1&y=-1&p=0&t=9', { cache: 'no-store' }); await sleep(800);
-      const lit = grab();
-      await fetch('/s?x=-1&y=-1&p=0&t=-1', { cache: 'no-store' });
-      zoom = brightBox(dark.d, lit.d, dark.w, dark.h, 0.25);
-      markers = await measureGrid();
-    } catch (e) { zoom = null; markers = null; }
-    say(zoom ? 'TV found ✅ Zooming in on it.' : 'Could not find the TV, using the whole camera view.');
-    await sleep(1200);
+  function endCalibration(save) {
+    $('done').hidden = true; $('cancel').hidden = true;
+    ['recal', 'tut', 'cam'].forEach(id => $(id).hidden = false);
+    send('/s?x=-1&y=-1&p=0&t=-1', true);
+    if (save) {
+      const toCam = homography(UNIT, corners);
+      const pts = toCam && TARGETS.map(([u, v]) => applyH(toCam, u, v));
+      const h = pts && homography(pts, TARGETS);
+      if (!h) { say('Those corners don\'t make a proper rectangle. Try again.'); startCalibration(); return; }
+      H = h; calPts = pts;
+      const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]), mx = 0.25 * (Math.max(...xs) - Math.min(...xs)), my = 0.25 * (Math.max(...ys) - Math.min(...ys));
+      zoom = { x: Math.max(0, Math.min(...xs) - mx), y: Math.max(0, Math.min(...ys) - my) };   // fallback crop if the GPU view is unavailable
+      zoom.w = Math.min(1, Math.max(...xs) + mx) - zoom.x; zoom.h = Math.min(1, Math.max(...ys) + my) - zoom.y;
+      try { localStorage.setItem(calKey(), JSON.stringify({ H, pts: calPts, zoom })); } catch (e) {}
+    } else ({ H, calPts, zoom } = beforeEdit);
+    corners = null;
+    if (H) startRunning(); else { calStep = -1; say('Not calibrated yet: tap Calibrate.'); }
   }
-  // Slow, careful calibration: 16 markers in a grid, each against a fresh black frame, 2 frames averaged.
-  const GRID = [0.1, 0.366, 0.633, 0.9];
-  const avg = (p, q) => { const o = new Uint8ClampedArray(p.d.length); for (let i = 0; i < o.length; i++) o[i] = (p.d[i] + q.d[i]) >> 1; return { d: o, w: p.w, h: p.h }; };
-  async function grab2() { const p = grab(); await sleep(120); return avg(p, grab()); }
-  const show = (q) => fetch(q, { cache: 'no-store' });
-  async function measureGrid() {
-    const cam = [], tv = [];
-    let n = 0;
-    for (const v of GRID) for (const u of GRID) {
-      n++;
-      say(`Measuring the TV: point ${n} of 16… keep your hand away from the TV`);
-      await show('/s?x=-1&y=-1&p=0&t=8'); await sleep(700);
-      const black = await grab2();
-      await show(`/s?x=${u}&y=${v}&p=0&t=14`); await sleep(800);
-      const lit = await grab2();
-      const c = blobCenter(black.d, lit.d, black.w, black.h);
-      if (c) { cam.push(c); tv.push([u, v]); }
-    }
-    await show('/s?x=-1&y=-1&p=0&t=-1');
-    return { cam, tv };
-  }
-  // The 16 squares form a grid: on camera each row must run one consistent way (mirrored is fine) and so must each column.
-  function gridOrdered(m) {
-    const at = new Map(m.tv.map((t, i) => [t.join(), m.cam[i]]));
-    const signs = (axis, line) => {
-      const set = new Set();
-      for (const fixed of GRID) for (let k = 1; k < 4; k++) {
-        const key = j => (line === 'row' ? [GRID[j], fixed] : [fixed, GRID[j]]).join();
-        const p = at.get(key(k - 1)), q = at.get(key(k));
-        if (p && q) set.add(Math.sign(q[axis] - p[axis]));
-      }
-      return set.size === 1 && !set.has(0);
-    };
-    return signs(0, 'row') && signs(1, 'col');
-  }
-  let markers = null, lastMarkers = null, showMarkersUntil = 0;
-  async function startCalibration() {
-    await findTV();
-    const seen = markers ? markers.cam.length : 0;
-    const fit = seen >= 12 && fitHomography(markers.cam, markers.tv);
-    const good = fit && fit.err <= 0.015 && fit.used.length >= 12 && gridOrdered(markers);
-    lastMarkers = markers;
-    if (fit && !good) {   // never use a bad calibration: keep the previous one
-      loadCalibration();
-      say(`❌ Calibration failed (${seen}/16 squares seen, error ±${Math.round(fit.err * 1920)} px). Kept the old calibration. ` +
-          'The red dots in the preview show what the camera found. Make sure the camera sees the WHOLE TV, then tap Calibrate again.');
-      showMarkersUntil = performance.now() + 15000;
-      if (H) startRunning(); else { calStep = -1; }
-      return;
-    }
-    if (fit) {
-      H = fit.H;
-      const back = fitHomography(markers.tv, markers.cam);   // TV -> camera, for the straightened view
-      calPts = TARGETS.map(([u, v]) => applyH(back.H, u, v));
-      const px = Math.round(fit.err * 1920), kept = fit.used.length;
-      showMarkersUntil = performance.now() + 6000;
-      if (H) {
-        try { localStorage.setItem(calKey(), JSON.stringify({ H, pts: calPts, zoom })); } catch (e) {}
-        say(`✅ Calibrated: accuracy ±${px} px on the TV (${kept} of 16 points used). The green box should sit exactly on the screen.`);
-        await sleep(3500);
-        startRunning();
-        return;
-      }
-    }
-    lastMarkers = markers; showMarkersUntil = performance.now() + 15000;
-    say(`Could only see ${seen} of the 16 white squares (red dots in the preview). Move the iPad so the whole TV is in view and tap Calibrate again, or calibrate with your finger now.`);
-    calStep = 0; calPts = [];
-    dwell = makeDwell(HOLD, 0.012, video.videoHeight / video.videoWidth); // radius in camera units: finger is small at a distance
-    say(calText());
-  }
+  // Handle dragging (canvas shows the plain camera picture in this mode)
+  const canvasPoint = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+  canvas.addEventListener('pointerdown', e => {
+    if (!corners) return;
+    const [x, y] = canvasPoint(e), r = canvas.getBoundingClientRect();
+    let best = -1, bd = 60;   // grab the handle within 60 screen px
+    corners.forEach(([cx, cy], i) => { const d = Math.hypot((cx - x) * r.width, (cy - y) * r.height); if (d < bd) { bd = d; best = i; } });
+    dragging = best;
+    if (best >= 0) { canvas.setPointerCapture(e.pointerId); e.preventDefault(); }
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (dragging < 0) return;
+    const [x, y] = canvasPoint(e);
+    corners[dragging] = [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))];
+    e.preventDefault();
+  });
+  ['pointerup', 'pointercancel'].forEach(t => canvas.addEventListener(t, () => { dragging = -1; }));
+
   function startRunning() {
     calStep = -1; sx = sy = null;
     setStraight();
@@ -442,23 +301,7 @@ function main() {
     return true;
   }
 
-  function onFinger(tip, hand, now, tvCoords) {   // tip: [x,y] in camera 0..1 or null; hand: {palm, open, pinch} or null
-    if (calStep >= 0) {
-      const d = tip ? dwell(tip[0], tip[1], now) : dwell(null);
-      send(`/s?x=-1&y=-1&p=${r(d.p)}&t=${calStep}`, d.click);
-      if (d.click) {
-        calPts.push([d.x, d.y]);
-        calStep++;
-        if (calStep === 4) {
-          H = homography(calPts, TARGETS);
-          if (!H) { say('Calibration failed (points too close). Starting again.'); startCalibration(); return; }
-          try { localStorage.setItem(calKey(), JSON.stringify({ H, pts: calPts, zoom })); } catch (e) {}
-          send('/s?x=-1&y=-1&p=0&t=-1', true);
-          startRunning();
-        } else say(calText());
-      }
-      return;
-    }
+  function onFinger(tip, hand, now, tvCoords) {   // only while running (calStep -1)   // tip: [x,y] in camera 0..1 or null; hand: {palm, open, pinch} or null
     const onTV = p => p && p[0] >= -0.05 && p[0] <= 1.05 && p[1] >= -0.05 && p[1] <= 1.05 ? p : null;
     const toTV = q => q && (tvCoords ? q : applyH(H, q[0], q[1]));
     const pt = onTV(toTV(tip));
@@ -478,16 +321,27 @@ function main() {
   }
 
   function draw(tip, straight) {
-    if (lastMarkers && performance.now() < showMarkersUntil) {   // what calibration found, on the plain camera picture
+    if (corners) {   // plain camera picture with draggable corner handles and a magnifier
       if (canvas.width !== video.videoWidth) { canvas.width = video.videoWidth; canvas.height = video.videoHeight; }
       video.style.visibility = 'hidden'; canvas.classList.add('zoomed');
+      const W = canvas.width, Hh = canvas.height, R = Math.max(14, W / 70);
       ctx.drawImage(video, 0, 0);
-      ctx.font = '28px sans-serif';
-      lastMarkers.cam.forEach(([x, y], i) => {
-        ctx.fillStyle = '#ff1744'; ctx.beginPath(); ctx.arc(x * canvas.width, y * canvas.height, 10, 0, 7); ctx.fill();
-        ctx.fillStyle = '#fff'; ctx.fillText(String(i + 1), x * canvas.width + 12, y * canvas.height - 8);
+      ctx.strokeStyle = '#00e676'; ctx.lineWidth = 3; ctx.beginPath();
+      corners.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * Hh) : ctx.moveTo(x * W, y * Hh)); ctx.closePath(); ctx.stroke();
+      ctx.font = `${Math.round(R * 1.2)}px sans-serif`;
+      corners.forEach(([x, y], i) => {
+        ctx.fillStyle = i === dragging ? 'rgba(255,214,0,.5)' : 'rgba(0,230,118,.35)';
+        ctx.beginPath(); ctx.arc(x * W, y * Hh, R * 2.2, 0, 7); ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x * W - R, y * Hh); ctx.lineTo(x * W + R, y * Hh); ctx.moveTo(x * W, y * Hh - R); ctx.lineTo(x * W, y * Hh + R); ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.fillText(['top-left', 'top-right', 'bottom-right', 'bottom-left'][i], x * W + R * 2.4, y * Hh - R);
       });
-      ctx.fillStyle = '#ffd600'; ctx.fillText(`camera view: ${lastMarkers.cam.length}/16 squares found`, 14, 40);
+      if (dragging >= 0) {   // 4x magnifier in the opposite corner of the picture
+        const [x, y] = corners[dragging], S = Math.round(W * 0.28), src = S / 4;
+        const ox = x < 0.5 ? W - S - 10 : 10, oy = y < 0.5 ? Hh - S - 10 : 10;
+        ctx.drawImage(video, x * W - src / 2, y * Hh - src / 2, src, src, ox, oy, S, S);
+        ctx.strokeStyle = '#ffd600'; ctx.lineWidth = 4; ctx.strokeRect(ox, oy, S, S);
+        ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(ox + S / 2, oy); ctx.lineTo(ox + S / 2, oy + S); ctx.moveTo(ox, oy + S / 2); ctx.lineTo(ox + S, oy + S / 2); ctx.stroke();
+      }
       return;
     }
     if (straight) {   // show the straightened TV, exactly what the hand tracker sees
@@ -575,7 +429,8 @@ function main() {
           const P = lm.map(q => ({ x: q.x * sw, y: q.y * sh }));
           hand = Object.assign(handPose(P), { palm: at(9) });
         }
-        if (calStep !== -2) onFinger(tip, hand, now, straight);
+        if (calStep === -1 && H) onFinger(tip, hand, now, straight);
+        else if (calStep === -4) send('/s?x=-1&y=-1&p=0&t=9');   // TV stays white: its edges are easy to see
         draw(tip, straight);
       }
       requestAnimationFrame(loop);
@@ -584,8 +439,10 @@ function main() {
 
   $('start').onclick = start;
   $('recal').onclick = startCalibration;
+  $('done').onclick = () => endCalibration(true);
+  $('cancel').onclick = () => endCalibration(false);
   $('cam').onclick = async () => {
-    if (calStep === -2) return;   // busy finding the TV
+    if (calStep === -4) return;   // finish placing the corners first
     facing = facing === 'environment' ? 'user' : 'environment';
     try { localStorage.setItem('tvtouch-cam', facing); } catch (e) {}
     say(`Switching to the ${facing === 'user' ? 'front' : 'back'} camera…`);
