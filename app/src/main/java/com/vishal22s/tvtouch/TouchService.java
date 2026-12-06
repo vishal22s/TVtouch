@@ -3,6 +3,7 @@ package com.vishal22s.tvtouch;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Handler;
@@ -12,6 +13,7 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -148,16 +150,51 @@ public class TouchService extends AccessibilityService implements Server.Handler
 
     @Override public void tap(float x, float y) {
         lastUpdate = SystemClock.uptimeMillis();
-        if (Build.VERSION.SDK_INT < 24) return;  // Android can only inject taps from 7.0 on
         main.post(() -> {
             DisplayMetrics dm = new DisplayMetrics();
             wm.getDefaultDisplay().getRealMetrics(dm);
+            int px = (int) Math.min(x * dm.widthPixels, dm.widthPixels - 1), py = (int) Math.min(y * dm.heightPixels, dm.heightPixels - 1);
+            if (cursor != null) cursor.flash();
+            // TV apps (home screen, most launchers) ignore touch, so press the button under the finger like the remote's OK does.
+            if (clickNodeAt(px, py)) return;
+            if (Build.VERSION.SDK_INT < 24) return;  // gestures need Android 7.0+
             Path path = new Path();
-            path.moveTo(Math.min(x * dm.widthPixels, dm.widthPixels - 1), Math.min(y * dm.heightPixels, dm.heightPixels - 1));
+            path.moveTo(px, py);
             dispatchGesture(new GestureDescription.Builder()
                     .addStroke(new GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null);
-            if (cursor != null) cursor.flash();
         });
+    }
+
+    private boolean clickNodeAt(int x, int y) {
+        try {
+            for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) {  // top-most window first
+                AccessibilityNodeInfo root = w.getRoot();
+                if (root == null) continue;
+                AccessibilityNodeInfo n = deepestAt(root, x, y);
+                while (n != null && !n.isClickable()) n = n.getParent();
+                if (n == null) continue;
+                n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                boolean ok = n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                log(this, "click " + x + "," + y + " -> " + n.getClassName() + " " + (ok ? "OK" : "refused"));
+                if (ok) return true;
+            }
+        } catch (RuntimeException e) {
+            saveError(e);
+        }
+        return false;
+    }
+
+    private static AccessibilityNodeInfo deepestAt(AccessibilityNodeInfo node, int x, int y) {
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        if (!r.contains(x, y) || !node.isVisibleToUser()) return null;
+        for (int i = node.getChildCount() - 1; i >= 0; i--) {  // last child is drawn on top
+            AccessibilityNodeInfo c = node.getChild(i);
+            if (c == null) continue;
+            AccessibilityNodeInfo hit = deepestAt(c, x, y);
+            if (hit != null) return hit;
+        }
+        return node;
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
