@@ -47,7 +47,7 @@ public class TouchService extends AccessibilityService implements Server.Handler
     // Hide the cursor if the iPad stops sending (closed, asleep, out of Wi-Fi).
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
-            if (SystemClock.uptimeMillis() - lastUpdate > 1500 && cursor != null) cursor.set(-1, -1, 0, -1);
+            if (SystemClock.uptimeMillis() - lastUpdate > 1500 && cursor != null) { cursor.set(-1, -1, 0, -1); cursor.message(""); }
             main.postDelayed(this, 500);
         }
     };
@@ -172,6 +172,11 @@ public class TouchService extends AccessibilityService implements Server.Handler
             dispatchGesture(new GestureDescription.Builder()
                     .addStroke(new GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null);
         });
+    }
+
+    @Override public void message(String text) {
+        lastUpdate = SystemClock.uptimeMillis();
+        main.post(() -> { if (cursor != null) cursor.message(text); });
     }
 
     @Override public boolean key(String a) {

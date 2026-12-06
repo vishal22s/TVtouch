@@ -18,6 +18,8 @@ public class Server implements Runnable {
         void tap(float x, float y);
         /** Gesture action: back, home, up, down, left, right, volup, voldown. Returns false for an unknown name. */
         boolean key(String action);
+        /** Banner text at the top of the TV (tutorial); empty hides it. */
+        void message(String text);
     }
 
     private final ServerSocket socket;
@@ -73,6 +75,10 @@ public class Server implements Runnable {
                     return new Object[]{204, null, new byte[0]};
                 case "/c":
                     handler.tap(clamp(f(a, "x")), clamp(f(a, "y")));
+                    return new Object[]{204, null, new byte[0]};
+                case "/m":
+                    try { handler.message(java.net.URLDecoder.decode(a.getOrDefault("m", ""), "UTF-8")); }
+                    catch (java.io.UnsupportedEncodingException e) { throw new IllegalArgumentException(e); }
                     return new Object[]{204, null, new byte[0]};
                 case "/k":
                     if (a.get("a") == null || !handler.key(a.get("a"))) throw new IllegalArgumentException("a");

@@ -16,7 +16,7 @@ public class CursorView extends View {
     private float x = -1, y = -1, p;
     private int t = -1;
     private long flashUntil, labelUntil;
-    private String label;
+    private String label, banner = "";
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -40,6 +40,12 @@ public class CursorView extends View {
         flashUntil = SystemClock.uptimeMillis() + 300;
         invalidate();
         postDelayed(this::invalidate, 320);
+    }
+
+    void message(String text) {
+        if (text.equals(banner)) return;
+        banner = text;
+        invalidate();
     }
 
     /** Shows a short gesture name (like "◀ Back") at the bottom of the TV for a moment. */
@@ -80,6 +86,14 @@ public class CursorView extends View {
             if (t < 0) ring(c, cx, cy, 40 * u, 0xFF2196F3, u);
         }
         drawLabel(c, w, h, u);
+        if (!banner.isEmpty()) {
+            String[] lines = banner.split("\n");
+            text.setTextSize(44 * u);
+            float lh = 62 * u;
+            fill.setColor(0xDD000000);
+            c.drawRoundRect(new RectF(w * .06f, 30 * u, w * .94f, 30 * u + lh * lines.length + 40 * u), 30 * u, 30 * u, fill);
+            for (int i = 0; i < lines.length; i++) c.drawText(lines[i], w / 2, 30 * u + 20 * u + lh * (i + 1) - 14 * u, text);
+        }
     }
 
     private void drawLabel(Canvas c, float w, float h, float u) {

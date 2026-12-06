@@ -21,6 +21,8 @@
 <div id="msg">Place the iPad so its back camera sees the whole TV, then tap Start.</div>
 <button id="start">Start</button>
 <button id="recal" hidden>Calibrate again</button>
+<button id="tut" hidden>Tutorial</button>
+<button id="skip" hidden>Skip step</button>
 <div id="wrap"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
 <small>☝️ Point = move cursor · 🤏 Pinch & let go = open · 🤏 Pinch & drag = arrow keys · 🖐️ Open-hand swipe: ← Back, → Home, ↑ Volume +, ↓ Volume −. The preview shows the zoomed TV area. Keep this page open; the iPad will stay awake.</small>
 
@@ -100,7 +102,7 @@ function handPose(L) {
   const ext = (tip, pip) => d(0, tip) > d(0, pip) * 1.15;          // finger straight: tip farther from wrist than its middle joint
   const fingers = [ext(8, 6), ext(12, 10), ext(16, 14), ext(20, 18)].filter(Boolean).length;
   const pinch = d(4, 8) / size;                                    // thumb tip to index tip, relative to hand size
-  return { pinch, open: fingers === 4 && d(4, 5) / size > 0.5 };   // open palm: 4 fingers straight + thumb out
+  return { pinch, open: fingers === 4 };                           // open palm: 4 fingers straight
 }
 
 // Gestures. Each frame f = {t, tip:[x,y]|null (index tip on TV 0..1), palm:[x,y]|null, open, pinch}.
@@ -202,9 +204,49 @@ function main() {
   }
   function startRunning() {
     calStep = -1; sx = sy = null;
-    gestures = makeGestures({ pinchIn: 0.3, pinchOut: 0.45, lookback: 150, dragStep: 0.08,
+    gestures = makeGestures({ pinchIn: 0.35, pinchOut: 0.5, lookback: 150, dragStep: 0.08,
                               swipe: 0.25, swipeMs: 450, cooldown: 700, aspect: 9 / 16 });
     say(runText);
+    let seen = false; try { seen = localStorage.getItem('tvtouch-tutorial') === 'done'; } catch (e) {}
+    if (!seen) startTutorial();
+  }
+
+  // ---- Tutorial: shown on the TV, one gesture at a time, with what the camera currently sees ----
+  const STEPS = [
+    { text: '1/5  ☝️ Point at the TV with one finger and move the dot around', done: (g, s) => s.moved > 0.6 },
+    { text: '2/5  🤏 Pinch: touch thumb to index finger, then open again', done: g => !!g.click },
+    { text: '3/5  🤏 Pinch, keep pinching, and drag your hand sideways', done: g => ['left', 'right', 'up', 'down'].includes(g.key) },
+    { text: '4/5  🖐️ Open your whole hand and swipe it RIGHT → LEFT  (= Back)', done: g => g.key === 'back' },
+    { text: '5/5  🖐️ Open hand and swipe LEFT → RIGHT  (= Home)', done: g => g.key === 'home' },
+  ];
+  let tut = null, lastBanner = '', lastBannerAt = 0;
+  function banner(text, force) {
+    const now = performance.now();
+    if (text === lastBanner || (!force && now - lastBannerAt < 250)) return;
+    lastBanner = text; lastBannerAt = now;
+    fetch('/m?m=' + encodeURIComponent(text), { cache: 'no-store' }).catch(() => {});
+  }
+  function startTutorial() { tut = { i: 0, moved: 0, last: null, okUntil: 0 }; $('skip').hidden = false; }
+  function nextStep() {
+    tut.i++; tut.moved = 0; tut.okUntil = performance.now() + 1200;
+    if (tut.i >= STEPS.length) {
+      try { localStorage.setItem('tvtouch-tutorial', 'done'); } catch (e) {}
+      banner('🎉 You know all the gestures! Volume: open hand swipe ↑ / ↓', true);
+      setTimeout(() => banner('', true), 3500);
+      tut = null; $('skip').hidden = true; say(runText);
+    }
+  }
+  const seeing = hand => !hand ? '✋ no hand seen — move your hand in front of the TV'
+    : hand.open ? '🖐️ open hand' : hand.pinch < 0.5 ? `🤏 pinch (${hand.pinch.toFixed(2)})` : `☝️ pointing (pinch ${hand.pinch.toFixed(2)})`;
+  function tutorialFrame(g, hand, now) {   // returns true while the tutorial is running (gestures are practice only)
+    if (!tut) return false;
+    if (g.cursor && tut.last) tut.moved += Math.hypot(g.cursor[0] - tut.last[0], g.cursor[1] - tut.last[1]);
+    tut.last = g.cursor;
+    if (now < tut.okUntil) { banner('✅ Great!', true); return true; }
+    if (STEPS[tut.i].done(g, tut)) { nextStep(); return !!tut; }
+    const line = STEPS[tut.i].text + '\nI see: ' + seeing(hand);
+    banner(line); say(line.replace('\n', ' — '));
+    return true;
   }
 
   function onFinger(tip, hand, now) {   // tip: [x,y] in camera 0..1 or null; hand: {palm, open, pinch} or null
@@ -226,13 +268,15 @@ function main() {
     }
     const onTV = p => p && p[0] >= -0.05 && p[0] <= 1.05 && p[1] >= -0.05 && p[1] <= 1.05 ? p : null;
     const pt = onTV(tip && applyH(H, tip[0], tip[1]));
-    const palm = onTV(hand && applyH(H, hand.palm[0], hand.palm[1]));
+    const pp = hand && applyH(H, hand.palm[0], hand.palm[1]);
+    const palm = pp && pp[0] > -0.6 && pp[0] < 1.6 && pp[1] > -0.6 && pp[1] < 1.6 ? pp : null;  // swipes run past the TV edge
     if (pt) {
       const x = Math.min(1, Math.max(0, pt[0])), y = Math.min(1, Math.max(0, pt[1]));
       sx = sx === null ? x : sx * 0.65 + x * 0.35;   // smooth out hand shake
       sy = sy === null ? y : sy * 0.65 + y * 0.35;
     } else sx = sy = null;
     const g = gestures({ t: now, tip: pt && [sx, sy], palm, open: !!hand && hand.open, pinch: hand ? hand.pinch : 9 });
+    if (tutorialFrame(g, hand, now)) { g.key = null; g.click = null; }  // practice: show, don't act
     if (g.key) send(`/k?a=${g.key}`, true);
     if (g.click) send(`/c?x=${r(g.click[0])}&y=${r(g.click[1])}`, true);
     else if (g.cursor) send(`/s?x=${r(g.cursor[0])}&y=${r(g.cursor[1])}&p=0&t=${g.pinched ? -3 : -1}`);  // t=-3: pinching, cursor turns green
@@ -288,7 +332,7 @@ function main() {
       $('start').disabled = false; return;
     }
 
-    $('start').hidden = true; $('recal').hidden = false;
+    $('start').hidden = true; $('recal').hidden = false; $('tut').hidden = false;
     if (H) startRunning(); else startCalibration();
 
     let lastTime = -1;
@@ -321,6 +365,8 @@ function main() {
 
   $('start').onclick = start;
   $('recal').onclick = startCalibration;
+  $('tut').onclick = () => { if (H && calStep === -1) startTutorial(); };
+  $('skip').onclick = () => { if (tut) nextStep(); };
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') navigator.wakeLock?.request('screen').catch(() => {});
   });

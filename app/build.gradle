@@ -6,8 +6,8 @@ android {
         applicationId 'com.vishal22s.tvtouch'
         minSdk 21
         targetSdk 34
-        versionCode 13
-        versionName '2.2'
+        versionCode 14
+        versionName '2.3'
     }
     // Older Android TVs reject APKs that only have the newer (v2) signature
     signingConfigs { debug {
