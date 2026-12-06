@@ -148,6 +148,41 @@ function makeGestures(o) {
     return out;
   };
 }
+// Best-fit homography over many point pairs (least squares), dropping outliers (e.g. a reflection) and refitting.
+// Returns { H, err (mean error in dst units), used (indices kept) } or null.
+function fitHomography(src, dst) {
+  const solve = (idx) => {
+    const M = Array.from({ length: 8 }, () => new Array(9).fill(0));   // normal equations [AtA | Atb]
+    idx.forEach(i => {
+      const [x, y] = src[i], [u, v] = dst[i];
+      [[x, y, 1, 0, 0, 0, -u * x, -u * y, u], [0, 0, 0, x, y, 1, -v * x, -v * y, v]].forEach(r => {
+        for (let a = 0; a < 8; a++) for (let b = 0; b < 9; b++) M[a][b] += r[a] * r[b];
+      });
+    });
+    for (let c = 0; c < 8; c++) {
+      let p = c;
+      for (let r = c + 1; r < 8; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+      if (Math.abs(M[p][c]) < 1e-12) return null;
+      [M[c], M[p]] = [M[p], M[c]];
+      for (let r = 0; r < 8; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k < 9; k++) M[r][k] -= f * M[c][k]; }
+    }
+    return [...M.map((row, i) => row[8] / row[i]), 1];
+  };
+  const errs = (H) => src.map(([x, y], i) => { const [u, v] = applyH(H, x, y); return Math.hypot(u - dst[i][0], v - dst[i][1]); });
+  let used = src.map((_, i) => i);
+  if (used.length < 4) return null;
+  let H = solve(used);
+  for (let pass = 0; H && pass < 3; pass++) {
+    const e = errs(H), sorted = used.map(i => e[i]).sort((a, b) => a - b), med = sorted[sorted.length >> 1];
+    const keep = used.filter(i => e[i] <= Math.max(0.01, med * 3));
+    if (keep.length === used.length || keep.length < 6) break;
+    used = keep; H = solve(used);
+  }
+  if (!H) return null;
+  const e = errs(H);
+  return { H, err: used.reduce((acc, i) => acc + e[i], 0) / used.length, used };
+}
+
 // Centre of the small white marker the TV showed: the pixels that brightened most between a black frame (a) and the
 // marker frame (b). Two passes: find the bright spot, then average only near it (ignores reflections elsewhere).
 // Returns [x, y] in 0..1, or null if no clear marker.
@@ -280,37 +315,54 @@ function main() {
       const lit = grab();
       await fetch('/s?x=-1&y=-1&p=0&t=-1', { cache: 'no-store' });
       zoom = brightBox(dark.d, lit.d, dark.w, dark.h, 0.25);
-      // Exact calibration: one small white marker at a time on black, at each TARGETS spot.
-      say('Measuring the TV… (4 white squares, keep your hand away)');
-      await fetch('/s?x=-1&y=-1&p=0&t=8', { cache: 'no-store' }); await sleep(900);
-      const black = grab();
-      markers = [];
-      for (let i = 0; i < 4; i++) {
-        await fetch(`/s?x=-1&y=-1&p=0&t=${10 + i}`, { cache: 'no-store' }); await sleep(700);
-        const m = grab();
-        markers.push(blobCenter(black.d, m.d, black.w, black.h));
-      }
-      await fetch('/s?x=-1&y=-1&p=0&t=-1', { cache: 'no-store' });
-      if (markers.some(m => !m)) markers = null;
+      markers = await measureGrid();
     } catch (e) { zoom = null; markers = null; }
     say(zoom ? 'TV found ✅ Zooming in on it.' : 'Could not find the TV, using the whole camera view.');
     await sleep(1200);
   }
+  // Slow, careful calibration: 16 markers in a grid, each against a fresh black frame, 2 frames averaged.
+  const GRID = [0.1, 0.366, 0.633, 0.9];
+  const avg = (p, q) => { const o = new Uint8ClampedArray(p.d.length); for (let i = 0; i < o.length; i++) o[i] = (p.d[i] + q.d[i]) >> 1; return { d: o, w: p.w, h: p.h }; };
+  async function grab2() { const p = grab(); await sleep(120); return avg(p, grab()); }
+  const show = (q) => fetch(q, { cache: 'no-store' });
+  async function measureGrid() {
+    const cam = [], tv = [];
+    let n = 0;
+    for (const v of GRID) for (const u of GRID) {
+      n++;
+      say(`Measuring the TV: point ${n} of 16… keep your hand away from the TV`);
+      await show('/s?x=-1&y=-1&p=0&t=8'); await sleep(700);
+      const black = await grab2();
+      await show(`/s?x=${u}&y=${v}&p=0&t=14`); await sleep(800);
+      const lit = await grab2();
+      const c = blobCenter(black.d, lit.d, black.w, black.h);
+      if (c) { cam.push(c); tv.push([u, v]); }
+    }
+    await show('/s?x=-1&y=-1&p=0&t=-1');
+    return { cam, tv };
+  }
   let markers = null;
   async function startCalibration() {
     await findTV();
-    if (markers) {   // the 4 markers are the calibration points: no finger needed
-      calPts = markers;
-      H = homography(calPts, TARGETS);
+    const fit = markers && markers.cam.length >= 8 && fitHomography(markers.cam, markers.tv);
+    if (fit) {
+      H = fit.H;
+      const back = fitHomography(markers.tv, markers.cam);   // TV -> camera, for the straightened view
+      calPts = TARGETS.map(([u, v]) => applyH(back.H, u, v));
+      const px = Math.round(fit.err * 1920), seen = markers.cam.length, kept = fit.used.length;
+      if (fit.err > 0.02) {
+        say(`⚠️ Calibration is not accurate (±${px} px, ${kept}/${seen} points agree). Make sure the iPad sees the whole TV, nothing shines on the screen, then tap Calibrate again.`);
+        await sleep(4000);
+      }
       if (H) {
         try { localStorage.setItem(calKey(), JSON.stringify({ H, pts: calPts, zoom })); } catch (e) {}
-        say('✅ Calibrated automatically. The green box in the preview should sit exactly on the TV screen.');
-        await sleep(1500);
+        if (fit.err <= 0.02) say(`✅ Calibrated: accuracy ±${px} px on the TV (${kept} of 16 points used). The green box should sit exactly on the screen.`);
+        await sleep(3500);
         startRunning();
         return;
       }
     }
-    say('Could not see all 4 white squares: calibrate with your finger instead (or move the iPad so the whole TV is in view).');
+    say('Could not see enough of the white squares: calibrate with your finger instead (or move the iPad so the whole TV is in view).');
     calStep = 0; calPts = [];
     dwell = makeDwell(HOLD, 0.012, video.videoHeight / video.videoWidth); // radius in camera units: finger is small at a distance
     say(calText());

@@ -2,7 +2,7 @@
 const fs = require('fs'), assert = require('assert');
 const html = fs.readFileSync(__dirname + '/../app/src/main/assets/index.html', 'utf8');
 const core = html.split('// CORE-START')[1].replace(/^.*\n/, '').split('// CORE-END')[0];
-const { TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, blobCenter, handPose, makeGestures } = new Function(core + 'return {TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, blobCenter, handPose, makeGestures};')();
+const { TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, blobCenter, fitHomography, handPose, makeGestures } = new Function(core + 'return {TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, blobCenter, fitHomography, handPose, makeGestures};')();
 const near = (a, b) => assert(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
 
 // A tilted, perspective-skewed view of the TV, like a camera off to one side.
@@ -97,5 +97,18 @@ near(fromFlat(toFlat(0.3)), 0.3); near(toFlat(0), 0.25 / 1.5); near(fromFlat(1),
   const c = blobCenter(A, B, W, Hh);
   assert(Math.abs(c[0] - want[0]) < 0.01 && Math.abs(c[1] - want[1]) < 0.01, `marker at ${c} vs ${want}`);
   assert.strictEqual(blobCenter(A, A, W, Hh), null, 'no marker -> null');
+}
+// Least-squares fit over a 4x4 grid with small noise and one bad point (reflection)
+{
+  const quad = [[0.30, 0.15], [0.80, 0.30], [0.78, 0.75], [0.32, 0.88]];
+  const toCam = homography([[0, 0], [1, 0], [1, 1], [0, 1]], quad);
+  const G = [0.1, 0.366, 0.633, 0.9], tv = [], cam = [];
+  let k = 0;
+  G.forEach(v => G.forEach(u => { const [x, y] = applyH(toCam, u, v); const n = ((k++ * 37) % 7 - 3) * 0.0006; tv.push([u, v]); cam.push([x + n, y - n]); }));
+  cam[5] = [cam[5][0] + 0.08, cam[5][1]];                                   // one wrong detection
+  const fit = fitHomography(cam, tv);
+  assert(!fit.used.includes(5), 'bad point rejected');
+  assert(fit.err < 0.004, 'accurate fit: ' + fit.err);
+  const [cu, cv] = applyH(fit.H, ...applyH(toCam, 0.5, 0.5)); assert(Math.abs(cu - 0.5) < 0.005 && Math.abs(cv - 0.5) < 0.005, 'centre maps right');
 }
 console.log('core tests passed');
