@@ -48,7 +48,21 @@ public class TouchService extends AccessibilityService implements Server.Handler
         }
     };
 
+    /** Keeps the last few service events, shown on the app screen, to see when Android stops the service. */
+    static void log(android.content.Context c, String event) {
+        android.content.SharedPreferences sp = c.getSharedPreferences("tvtouch", MODE_PRIVATE);
+        String line = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + "  " + event;
+        String[] old = sp.getString("log", "").split("\n");
+        StringBuilder b = new StringBuilder(line);
+        for (int i = 0; i < Math.min(9, old.length); i++) if (!old[i].isEmpty()) b.append('\n').append(old[i]);
+        sp.edit().putString("log", b.toString()).commit();
+    }
+
+    @Override public void onCreate() { super.onCreate(); log(this, "service created"); }
+    @Override public boolean onUnbind(android.content.Intent i) { log(this, "Android unbound the service"); return super.onUnbind(i); }
+
     @Override protected void onServiceConnected() {
+        log(this, "service connected (switched on OK)");
         Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
             saveError(e);
@@ -74,6 +88,7 @@ public class TouchService extends AccessibilityService implements Server.Handler
             try {
                 socket = (SSLServerSocket) sslContext().getServerSocketFactory().createServerSocket(PORT);
                 running = true;
+                log(this, "server started on port " + PORT);
                 new Server(socket, readAsset("index.html"), this).run();
             } catch (Throwable e) {
                 saveError(e);
@@ -142,6 +157,7 @@ public class TouchService extends AccessibilityService implements Server.Handler
     @Override public void onInterrupt() { }
 
     @Override public void onDestroy() {
+        log(this, "service destroyed");
         running = false;
         main.removeCallbacksAndMessages(null);
         try { if (socket != null) socket.close(); } catch (Exception ignored) { }
