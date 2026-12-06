@@ -147,6 +147,10 @@ function makeGestures(o) {
     return out;
   };
 }
+// Straightened view: TV coords -m..1+m map to 0..1 of the warped image, so the hand can be seen around the TV too.
+const FLAT_M = 0.25;
+const fromFlat = v => -FLAT_M + v * (1 + 2 * FLAT_M);
+const toFlat = v => (v + FLAT_M) / (1 + 2 * FLAT_M);
 // CORE-END
 
 if (typeof window !== 'undefined') main();
@@ -174,6 +178,50 @@ function main() {
   const r = v => v.toFixed(4);
   const runText = 'Ready ✅ Point to move · Pinch to open · Pinch+drag to move around · Open-hand swipe ← Back, → Home, ↑↓ Volume';
   const calText = () => `Calibration ${calStep + 1} of 4: touch the red dot on the TV and hold still for 2 seconds.`;
+
+  // ---- Straighten: GPU warp of each camera frame so the TV looks flat and front-on ----
+  const flat = document.createElement('canvas');
+  flat.width = 1280; flat.height = 720;                    // 16:9 like the TV
+  let gl = null, glHi = null;
+  function setupWarp() {
+    try {
+      gl = flat.getContext('webgl', { preserveDrawingBuffer: true });
+      const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x);
+        if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+      const prog = gl.createProgram();
+      gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 p; varying vec2 uv; void main(){ uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }'));
+      gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `precision highp float; uniform mat3 Hi; uniform float m; uniform sampler2D tex; varying vec2 uv;
+        void main(){
+          vec2 tv = vec2(-m + uv.x * (1.0 + 2.0 * m), -m + (1.0 - uv.y) * (1.0 + 2.0 * m));   // output pixel -> TV coords
+          vec3 c = Hi * vec3(tv, 1.0);                                                         // TV coords -> camera
+          vec2 cam = c.xy / c.z;
+          if (c.z <= 0.0 || cam.x < 0.0 || cam.y < 0.0 || cam.x > 1.0 || cam.y > 1.0) gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+          else gl_FragColor = texture2D(tex, cam);
+        }`));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+      gl.useProgram(prog);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(prog, 'p');
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T].forEach(k => gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE));
+      [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER].forEach(k => gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR));
+      gl.uniform1f(gl.getUniformLocation(prog, 'm'), FLAT_M);
+      glHi = gl.getUniformLocation(prog, 'Hi');
+    } catch (e) { console.warn('straighten off:', e); gl = null; }
+  }
+  function setStraight() {   // after calibration: TV -> camera transform for the shader (mat3 is column-major)
+    const h = gl && H && homography(TARGETS, calPts);
+    if (h) gl.uniformMatrix3fv(glHi, false, [h[0], h[3], h[6], h[1], h[4], h[7], h[2], h[5], h[8]]);
+  }
+  function warpFrame() {
+    if (!gl || !H || calStep !== -1) return false;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return true;
+  }
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   function grab() {
@@ -204,6 +252,7 @@ function main() {
   }
   function startRunning() {
     calStep = -1; sx = sy = null;
+    setStraight();
     gestures = makeGestures({ pinchIn: 0.35, pinchOut: 0.5, lookback: 150, dragStep: 0.08,
                               swipe: 0.25, swipeMs: 450, cooldown: 700, aspect: 9 / 16 });
     say(runText);
@@ -249,7 +298,7 @@ function main() {
     return true;
   }
 
-  function onFinger(tip, hand, now) {   // tip: [x,y] in camera 0..1 or null; hand: {palm, open, pinch} or null
+  function onFinger(tip, hand, now, tvCoords) {   // tip: [x,y] in camera 0..1 or null; hand: {palm, open, pinch} or null
     if (calStep >= 0) {
       const d = tip ? dwell(tip[0], tip[1], now) : dwell(null);
       send(`/s?x=-1&y=-1&p=${r(d.p)}&t=${calStep}`, d.click);
@@ -267,8 +316,9 @@ function main() {
       return;
     }
     const onTV = p => p && p[0] >= -0.05 && p[0] <= 1.05 && p[1] >= -0.05 && p[1] <= 1.05 ? p : null;
-    const pt = onTV(tip && applyH(H, tip[0], tip[1]));
-    const pp = hand && applyH(H, hand.palm[0], hand.palm[1]);
+    const toTV = q => q && (tvCoords ? q : applyH(H, q[0], q[1]));
+    const pt = onTV(toTV(tip));
+    const pp = hand && toTV(hand.palm);
     const palm = pp && pp[0] > -0.6 && pp[0] < 1.6 && pp[1] > -0.6 && pp[1] < 1.6 ? pp : null;  // swipes run past the TV edge
     if (pt) {
       const x = Math.min(1, Math.max(0, pt[0])), y = Math.min(1, Math.max(0, pt[1]));
@@ -283,7 +333,17 @@ function main() {
     else send('/s?x=-1&y=-1&p=0&t=-1');
   }
 
-  function draw(tip) {
+  function draw(tip, straight) {
+    if (straight) {   // show the straightened TV, exactly what the hand tracker sees
+      if (canvas.width !== flat.width) { canvas.width = flat.width; canvas.height = flat.height; }
+      video.style.visibility = 'hidden'; canvas.classList.add('zoomed');
+      ctx.drawImage(flat, 0, 0);
+      const X = v => toFlat(v) * flat.width, Y = v => toFlat(v) * flat.height;
+      ctx.strokeStyle = '#4caf50'; ctx.lineWidth = 4; ctx.strokeRect(X(0), Y(0), X(1) - X(0), Y(1) - Y(0));
+      ctx.fillStyle = '#ffd600'; ctx.font = '36px sans-serif'; ctx.fillText('📐 straightened view', 14, 44);
+      if (tip) { ctx.fillStyle = '#ff1744'; ctx.beginPath(); ctx.arc(X(tip[0]), Y(tip[1]), 14, 0, 7); ctx.fill(); }
+      return;
+    }
     const z = zoom || { x: 0, y: 0, w: 1, h: 1 };
     const vw = video.videoWidth, vh = video.videoHeight;
     const W = Math.round(z.w * vw), Hh = Math.round(z.h * vh);
@@ -314,7 +374,8 @@ function main() {
       say('Camera blocked. Allow camera access for this site in Safari (aA menu → Website Settings), then reload.');
       $('start').disabled = false; return;
     }
-    try { await navigator.wakeLock.request('screen'); } catch (e) {}  // keep the iPad awake (iPadOS 16.4+)
+    try { await navigator.wakeLock.request('screen'); } catch (e) {}
+    setupWarp();  // keep the iPad awake (iPadOS 16.4+)
 
     say('Loading hand tracking (first time takes a few seconds)…');
     let hands;
@@ -341,7 +402,9 @@ function main() {
         lastTime = video.currentTime;
         const now = performance.now();
         let src = video, z = zoom || { x: 0, y: 0, w: 1, h: 1 };
-        if (zoom) {
+        const straight = warpFrame();
+        if (straight) src = flat;
+        else if (zoom) {
           const vw = video.videoWidth, vh = video.videoHeight;
           crop.width = Math.round(z.w * vw); crop.height = Math.round(z.h * vh);
           cctx.drawImage(video, z.x * vw, z.y * vh, crop.width, crop.height, 0, 0, crop.width, crop.height);
@@ -349,15 +412,17 @@ function main() {
         }
         const res = hands.detectForVideo(src, now);
         const lm = res.landmarks && res.landmarks[0];
-        const tip = lm ? [z.x + lm[8].x * z.w, z.y + lm[8].y * z.h] : null;  // landmark 8 = index fingertip
+        // straightened: landmarks are already in TV coords; otherwise camera coords (mapped with H later)
+        const at = i => straight ? [fromFlat(lm[i].x), fromFlat(lm[i].y)] : [z.x + lm[i].x * z.w, z.y + lm[i].y * z.h];
+        const tip = lm ? at(8) : null;  // landmark 8 = index fingertip
         let hand = null;
-        if (lm) {  // landmarks in pixels of the analysed image, so shape checks aren't skewed by the zoom box's aspect
-          const sw = zoom ? crop.width : video.videoWidth, sh = zoom ? crop.height : video.videoHeight;
+        if (lm) {  // landmarks in pixels of the analysed image, so shape checks aren't skewed by its aspect
+          const sw = straight ? flat.width : zoom ? crop.width : video.videoWidth, sh = straight ? flat.height : zoom ? crop.height : video.videoHeight;
           const P = lm.map(q => ({ x: q.x * sw, y: q.y * sh }));
-          hand = Object.assign(handPose(P), { palm: [z.x + lm[9].x * z.w, z.y + lm[9].y * z.h] });
+          hand = Object.assign(handPose(P), { palm: at(9) });
         }
-        if (calStep !== -2) onFinger(tip, hand, now);
-        draw(tip);
+        if (calStep !== -2) onFinger(tip, hand, now, straight);
+        draw(tip, straight);
       }
       requestAnimationFrame(loop);
     })();

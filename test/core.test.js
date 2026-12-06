@@ -2,7 +2,7 @@
 const fs = require('fs'), assert = require('assert');
 const html = fs.readFileSync(__dirname + '/../app/src/main/assets/index.html', 'utf8');
 const core = html.split('// CORE-START')[1].replace(/^.*\n/, '').split('// CORE-END')[0];
-const { TARGETS, homography, applyH, makeDwell, brightBox, handPose, makeGestures } = new Function(core + 'return {TARGETS, homography, applyH, makeDwell, brightBox, handPose, makeGestures};')();
+const { TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, handPose, makeGestures } = new Function(core + 'return {TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, handPose, makeGestures};')();
 const near = (a, b) => assert(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
 
 // A tilted, perspective-skewed view of the TV, like a camera off to one side.
@@ -79,4 +79,7 @@ assert.strictEqual(swipe([[0, .5, .8], [100, .5, .6], [200, .5, .45]]), 'volup',
 assert.strictEqual(swipe([[0, .5, .5], [400, .52, .52], [800, .55, .5]]), undefined, 'slow drift is not a swipe');
 g = makeGestures(GO); [[0, .8], [100, .6], [200, .4], [300, .2], [400, .05]].forEach(([t, x]) => g(F(t, x, .5, 1, true)));
 assert(!g(F(500, .8, .5, 1, true)).key, 'one swipe fires once (cooldown)');
+const Hi = homography(TARGETS, cam);   // TV -> camera, as used by the straightening shader
+TARGETS.forEach(([u, v], i) => { const [x, y] = applyH(Hi, u, v); near(x, cam[i][0]); near(y, cam[i][1]); });
+near(fromFlat(toFlat(0.3)), 0.3); near(toFlat(0), 0.25 / 1.5); near(fromFlat(1), 1.25);
 console.log('core tests passed');
