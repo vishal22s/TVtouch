@@ -2,7 +2,7 @@
 const fs = require('fs'), assert = require('assert');
 const html = fs.readFileSync(__dirname + '/../app/src/main/assets/index.html', 'utf8');
 const core = html.split('// CORE-START')[1].replace(/^.*\n/, '').split('// CORE-END')[0];
-const { TARGETS, homography, applyH, makeDwell } = new Function(core + 'return {TARGETS, homography, applyH, makeDwell};')();
+const { TARGETS, homography, applyH, makeDwell, brightBox } = new Function(core + 'return {TARGETS, homography, applyH, makeDwell, brightBox};')();
 const near = (a, b) => assert(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
 
 // A tilted, perspective-skewed view of the TV, like a camera off to one side.
@@ -22,4 +22,16 @@ assert(!d(0.8, 0.5, 6000).click && d(0.8, 0.5, 7100).click, 'clicks again at new
 d(0.2, 0.2, 8000); d(0.4, 0.2, 9000);                // big move resets timer
 assert(!d(0.4, 0.2, 10500).click && d(0.4, 0.2, 11000).click, 'timer restarts after moving');
 d(0.3, 0.3, 12000); d(null); assert(!d(0.3, 0.3, 13500).click, 'losing the hand resets');
+// Auto-zoom: TV occupies x 100..200, y 50..110 of a 320x180 frame; noise + a lamp that is bright in both frames.
+const W = 320, Hh = 180, A = new Uint8ClampedArray(W * Hh * 4), B = new Uint8ClampedArray(W * Hh * 4);
+let seed = 1; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+  const i = (y * W + x) * 4, base = 60 + rnd() * 30, tv = x >= 100 && x < 200 && y >= 50 && y < 110, lamp = x > 280 && y < 20;
+  for (let k = 0; k < 3; k++) { A[i + k] = lamp ? 250 : tv ? 15 : base; B[i + k] = lamp ? 250 : tv ? 230 : base + rnd() * 10; }
+}
+const z = brightBox(A, B, W, Hh, 0);
+const near1 = (a, b) => assert(Math.abs(a - b) < 0.01, `${a} vs ${b}`);
+near1(z.x, 100 / W); near1(z.w, 100 / W); near1(z.y, 50 / Hh); near1(z.h, 60 / Hh);
+const zm = brightBox(A, B, W, Hh, 0.25); assert(zm.x < z.x && zm.x + zm.w > z.x + z.w, 'margin widens box');
+assert.strictEqual(brightBox(A, A, W, Hh, 0.25), null, 'no flash -> no zoom');
 console.log('core tests passed');

@@ -20,7 +20,7 @@
 <button id="start">Start</button>
 <button id="recal" hidden>Calibrate again</button>
 <div id="wrap"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
-<small>Hold your finger still on the TV for 2 seconds to tap. Keep this page open; the iPad will stay awake.</small>
+<small>Auto-zoom: the yellow box is the area being watched. Hold your finger still on the TV for 2 seconds to tap. Keep this page open; the iPad will stay awake.</small>
 
 <script>
 // CORE-START (pure logic, tested with node)
@@ -68,6 +68,28 @@ function makeDwell(hold, radius, aspect) {
     return { p };
   };
 }
+// Auto-zoom: find the TV as the area that got much brighter between a black and a white TV frame.
+// a, b: RGBA pixel arrays (w*h*4). Returns {x,y,w,h} in 0..1 with a margin, or null if not found.
+function brightBox(a, b, w, h, margin) {
+  const rows = new Array(h).fill(0), cols = new Array(w).fill(0);
+  let total = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    const d = (b[i] + b[i + 1] + b[i + 2] - a[i] - a[i + 1] - a[i + 2]) / 3;
+    if (d > 40) { rows[y]++; cols[x]++; total++; }
+  }
+  if (total < w * h * 0.01) return null;  // TV not visible or didn't flash
+  const span = (arr) => {  // keep rows/cols with at least half the strongest count: ignores reflections and noise
+    const m = Math.max(...arr); let lo = -1, hi = -1;
+    arr.forEach((v, i) => { if (v >= m * 0.5) { if (lo < 0) lo = i; hi = i; } });
+    return [lo, hi + 1];
+  };
+  const [x0, x1] = span(cols), [y0, y1] = span(rows);
+  const mx = (x1 - x0) / w * margin, my = (y1 - y0) / h * margin;
+  const X0 = Math.max(0, x0 / w - mx), Y0 = Math.max(0, y0 / h - my);
+  const X1 = Math.min(1, x1 / w + mx), Y1 = Math.min(1, y1 / h + my);
+  return { x: X0, y: Y0, w: X1 - X0, h: Y1 - Y0 };
+}
 // CORE-END
 
 if (typeof window !== 'undefined') main();
@@ -78,9 +100,10 @@ function main() {
   const video = $('video'), canvas = $('overlay'), ctx = canvas.getContext('2d');
   const say = t => { $('msg').textContent = t; };
 
-  let H = null, calPts = [], calStep = -1;      // calStep 0..3 while calibrating, -1 when running
+  let H = null, calPts = [], calStep = -1, zoom = null;  // zoom: TV area of the camera image, {x,y,w,h} 0..1
+  const crop = document.createElement('canvas'), cctx = crop.getContext('2d', { willReadFrequently: true });      // calStep 0..3 while calibrating, -1 when running
   let dwell, sx = null, sy = null, busy = false, lastSend = 0, failed = false;
-  try { const s = JSON.parse(localStorage.getItem('tvtouch')); if (s && s.H) { H = s.H; calPts = s.pts; } } catch (e) {}
+  try { const s = JSON.parse(localStorage.getItem('tvtouch')); if (s && s.H) { H = s.H; calPts = s.pts; zoom = s.zoom || null; } } catch (e) {}
 
   function send(path, force) {
     const now = performance.now();
@@ -95,7 +118,29 @@ function main() {
   const runText = 'Ready ✅ Touch the TV and hold still for 2 seconds to tap.';
   const calText = () => `Calibration ${calStep + 1} of 4: touch the red dot on the TV and hold still for 2 seconds.`;
 
-  function startCalibration() {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  function grab() {
+    const w = 320, h = Math.round(320 * video.videoHeight / video.videoWidth);
+    crop.width = w; crop.height = h;
+    cctx.drawImage(video, 0, 0, w, h);
+    return { d: cctx.getImageData(0, 0, w, h).data, w, h };
+  }
+  async function findTV() {
+    say('Finding the TV… (it will flash black and white)');
+    calStep = -2;  // pauses finger tracking
+    try {
+      await fetch('/s?x=-1&y=-1&p=0&t=8', { cache: 'no-store' }); await sleep(800);
+      const dark = grab();
+      await fetch('/s?x=-1&y=-1&p=0&t=9', { cache: 'no-store' }); await sleep(800);
+      const lit = grab();
+      await fetch('/s?x=-1&y=-1&p=0&t=-1', { cache: 'no-store' });
+      zoom = brightBox(dark.d, lit.d, dark.w, dark.h, 0.25);
+    } catch (e) { zoom = null; }
+    say(zoom ? 'TV found ✅ Zooming in on it.' : 'Could not find the TV, using the whole camera view.');
+    await sleep(1200);
+  }
+  async function startCalibration() {
+    await findTV();
     calStep = 0; calPts = [];
     dwell = makeDwell(HOLD, 0.012, video.videoHeight / video.videoWidth); // radius in camera units: finger is small at a distance
     say(calText());
@@ -116,7 +161,7 @@ function main() {
         if (calStep === 4) {
           H = homography(calPts, TARGETS);
           if (!H) { say('Calibration failed (points too close). Starting again.'); startCalibration(); return; }
-          try { localStorage.setItem('tvtouch', JSON.stringify({ H, pts: calPts })); } catch (e) {}
+          try { localStorage.setItem('tvtouch', JSON.stringify({ H, pts: calPts, zoom })); } catch (e) {}
           send('/s?x=-1&y=-1&p=0&t=-1', true);
           startRunning();
         } else say(calText());
@@ -143,6 +188,10 @@ function main() {
       if (calPts.length === 4) ctx.closePath();
       ctx.stroke();
     }
+    if (zoom) {
+      ctx.strokeStyle = '#ffd600'; ctx.lineWidth = 3; ctx.setLineDash([12, 8]);
+      ctx.strokeRect(zoom.x * W, zoom.y * Hh, zoom.w * W, zoom.h * Hh); ctx.setLineDash([]);
+    }
     if (tip) { ctx.fillStyle = '#ff1744'; ctx.beginPath(); ctx.arc(tip[0] * W, tip[1] * Hh, 10, 0, 7); ctx.fill(); }
   }
 
@@ -151,7 +200,7 @@ function main() {
     say('Starting camera…');
     try {
       video.srcObject = await navigator.mediaDevices.getUserMedia({
-        audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+        audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
       await video.play();
     } catch (e) {
       say('Camera blocked. Allow camera access for this site in Safari (aA menu → Website Settings), then reload.');
@@ -184,10 +233,17 @@ function main() {
       if (video.currentTime !== lastTime) {
         lastTime = video.currentTime;
         const now = performance.now();
-        const res = hands.detectForVideo(video, now);
+        let src = video, z = zoom || { x: 0, y: 0, w: 1, h: 1 };
+        if (zoom) {
+          const vw = video.videoWidth, vh = video.videoHeight;
+          crop.width = Math.round(z.w * vw); crop.height = Math.round(z.h * vh);
+          cctx.drawImage(video, z.x * vw, z.y * vh, crop.width, crop.height, 0, 0, crop.width, crop.height);
+          src = crop;
+        }
+        const res = hands.detectForVideo(src, now);
         const lm = res.landmarks && res.landmarks[0];
-        const tip = lm ? [lm[8].x, lm[8].y] : null;  // landmark 8 = index fingertip
-        onFinger(tip, now);
+        const tip = lm ? [z.x + lm[8].x * z.w, z.y + lm[8].y * z.h] : null;  // landmark 8 = index fingertip
+        if (calStep !== -2) onFinger(tip, now);
         draw(tip);
       }
       requestAnimationFrame(loop);

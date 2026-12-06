@@ -43,6 +43,10 @@ public class CursorView extends View {
 
     @Override protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight(), u = h / 1080f;  // scale with screen size
+        if (t == 8 || t == 9) {  // auto-zoom: iPad compares a black and a white frame to find the TV
+            c.drawColor(t == 9 ? Color.WHITE : Color.BLACK);
+            return;
+        }
         if (t >= 0 && t < 4) {
             float cx = TARGETS[t][0] * w, cy = TARGETS[t][1] * h;
             c.drawColor(0x88000000);
