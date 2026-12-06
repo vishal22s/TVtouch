@@ -148,30 +148,29 @@ function makeGestures(o) {
     return out;
   };
 }
-// Exact screen corners from the same black/white flash: within the TV area, the lit pixels that are furthest
-// toward each corner. Returns [[x,y] x4] (top-left, top-right, bottom-right, bottom-left) in 0..1, or null.
-function screenCorners(a, b, w, h) {
-  const box = brightBox(a, b, w, h, 0.3);   // wide margin: the rough box cuts off the thin corners of a tilted TV
-  if (!box) return null;
-  const x0 = Math.floor(box.x * w), x1 = Math.ceil((box.x + box.w) * w), y0 = Math.floor(box.y * h), y1 = Math.ceil((box.y + box.h) * h);
-  const diff = (x, y) => { const i = (y * w + x) * 4; return (b[i] + b[i + 1] + b[i + 2] - a[i] - a[i + 1] - a[i + 2]) / 3; };
-  const ds = [];
-  for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) ds.push(diff(x, y));
-  ds.sort((p, q) => p - q);
-  const thr = Math.max(40, ds[Math.floor(ds.length * 0.95)] * 0.5);   // wall lit by the flash brightens far less than the screen
-  const best = [[Infinity], [-Infinity], [-Infinity], [Infinity]];   // min x+y, max x-y, max x+y, min x-y
-  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-    if (diff(x, y) <= thr) continue;
-    const px = (x + 0.5) / w, py = (y + 0.5) / h, s = px + py, d = px - py;
-    if (s < best[0][0]) best[0] = [s, px, py];
-    if (d > best[1][0]) best[1] = [d, px, py];
-    if (s > best[2][0]) best[2] = [s, px, py];
-    if (d < best[3][0]) best[3] = [d, px, py];
+// Centre of the small white marker the TV showed: the pixels that brightened most between a black frame (a) and the
+// marker frame (b). Two passes: find the bright spot, then average only near it (ignores reflections elsewhere).
+// Returns [x, y] in 0..1, or null if no clear marker.
+function blobCenter(a, b, w, h) {
+  const diff = new Float32Array(w * h);
+  let max = 0;
+  for (let i = 0; i < w * h; i++) {
+    const d = (b[i * 4] + b[i * 4 + 1] + b[i * 4 + 2] - a[i * 4] - a[i * 4 + 1] - a[i * 4 + 2]) / 3;
+    diff[i] = d; if (d > max) max = d;
   }
-  const c = best.map(v => [v[1], v[2]]);
-  if (c.some(p => p[0] === undefined)) return null;
-  const area = Math.abs(c.reduce((acc, p, i) => { const q = c[(i + 1) % 4]; return acc + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
-  return area > 0.01 ? c : null;   // too small = not really the TV
+  if (max < 50) return null;   // marker not visible
+  const centroid = (thr, cx, cy, r) => {
+    let sx = 0, sy = 0, n = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (diff[y * w + x] < thr) continue;
+      if (r && Math.hypot((x + .5) / w - cx, ((y + .5) / h - cy) * h / w) > r) continue;
+      sx += x + .5; sy += y + .5; n++;
+    }
+    return n ? [sx / n / w, sy / n / h, n] : null;
+  };
+  const rough = centroid(max * 0.7);
+  const fine = rough && centroid(max * 0.4, rough[0], rough[1], 0.08);
+  return fine && fine[2] >= 6 ? [fine[0], fine[1]] : null;
 }
 
 // Straightened view: TV coords -m..1+m map to 0..1 of the warped image, so the hand can be seen around the TV too.
@@ -266,7 +265,7 @@ function main() {
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   function grab() {
-    const w = 640, h = Math.round(640 * video.videoHeight / video.videoWidth);   // finer grid = more exact corners
+    const w = 640, h = Math.round(640 * video.videoHeight / video.videoWidth);   // finer grid = more exact markers
     crop.width = w; crop.height = h;
     cctx.drawImage(video, 0, 0, w, h);
     return { d: cctx.getImageData(0, 0, w, h).data, w, h };
@@ -281,27 +280,37 @@ function main() {
       const lit = grab();
       await fetch('/s?x=-1&y=-1&p=0&t=-1', { cache: 'no-store' });
       zoom = brightBox(dark.d, lit.d, dark.w, dark.h, 0.25);
-      corners = screenCorners(dark.d, lit.d, dark.w, dark.h);
-    } catch (e) { zoom = null; corners = null; }
+      // Exact calibration: one small white marker at a time on black, at each TARGETS spot.
+      say('Measuring the TV… (4 white squares, keep your hand away)');
+      await fetch('/s?x=-1&y=-1&p=0&t=8', { cache: 'no-store' }); await sleep(900);
+      const black = grab();
+      markers = [];
+      for (let i = 0; i < 4; i++) {
+        await fetch(`/s?x=-1&y=-1&p=0&t=${10 + i}`, { cache: 'no-store' }); await sleep(700);
+        const m = grab();
+        markers.push(blobCenter(black.d, m.d, black.w, black.h));
+      }
+      await fetch('/s?x=-1&y=-1&p=0&t=-1', { cache: 'no-store' });
+      if (markers.some(m => !m)) markers = null;
+    } catch (e) { zoom = null; markers = null; }
     say(zoom ? 'TV found ✅ Zooming in on it.' : 'Could not find the TV, using the whole camera view.');
     await sleep(1200);
   }
-  let corners = null;
+  let markers = null;
   async function startCalibration() {
     await findTV();
-    if (corners) {   // exact corners from the flash: no finger calibration needed
-      const toCam = homography([[0, 0], [1, 0], [1, 1], [0, 1]], corners);
-      calPts = TARGETS.map(([u, v]) => applyH(toCam, u, v));
+    if (markers) {   // the 4 markers are the calibration points: no finger needed
+      calPts = markers;
       H = homography(calPts, TARGETS);
       if (H) {
         try { localStorage.setItem(calKey(), JSON.stringify({ H, pts: calPts, zoom })); } catch (e) {}
-        say('✅ Calibrated automatically from the TV screen corners.');
+        say('✅ Calibrated automatically. The green box in the preview should sit exactly on the TV screen.');
         await sleep(1500);
         startRunning();
         return;
       }
     }
-    say('Could not find the screen corners: calibrate with your finger instead.');
+    say('Could not see all 4 white squares: calibrate with your finger instead (or move the iPad so the whole TV is in view).');
     calStep = 0; calPts = [];
     dwell = makeDwell(HOLD, 0.012, video.videoHeight / video.videoWidth); // radius in camera units: finger is small at a distance
     say(calText());

@@ -2,7 +2,7 @@
 const fs = require('fs'), assert = require('assert');
 const html = fs.readFileSync(__dirname + '/../app/src/main/assets/index.html', 'utf8');
 const core = html.split('// CORE-START')[1].replace(/^.*\n/, '').split('// CORE-END')[0];
-const { TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, screenCorners, handPose, makeGestures } = new Function(core + 'return {TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, screenCorners, handPose, makeGestures};')();
+const { TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, blobCenter, handPose, makeGestures } = new Function(core + 'return {TARGETS, fromFlat, toFlat, homography, applyH, makeDwell, brightBox, blobCenter, handPose, makeGestures};')();
 const near = (a, b) => assert(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
 
 // A tilted, perspective-skewed view of the TV, like a camera off to one side.
@@ -82,19 +82,20 @@ assert(!g(F(500, .8, .5, 1, true)).key, 'one swipe fires once (cooldown)');
 const Hi = homography(TARGETS, cam);   // TV -> camera, as used by the straightening shader
 TARGETS.forEach(([u, v], i) => { const [x, y] = applyH(Hi, u, v); near(x, cam[i][0]); near(y, cam[i][1]); });
 near(fromFlat(toFlat(0.3)), 0.3); near(toFlat(0), 0.25 / 1.5); near(fromFlat(1), 1.25);
-// Screen corners from a tilted TV flash (640x360), with a lamp and noise outside the TV
+// Marker centre: a small white square seen at an angle, plus a reflection elsewhere and darker exposure overall
 {
   const W = 640, Hh = 360, A = new Uint8ClampedArray(W * Hh * 4), B = new Uint8ClampedArray(W * Hh * 4);
   const quad = [[0.30, 0.15], [0.80, 0.30], [0.78, 0.75], [0.32, 0.88]];
-  const toCam = homography([[0, 0], [1, 0], [1, 1], [0, 1]], quad), toTV = homography(quad, [[0, 0], [1, 0], [1, 1], [0, 1]]);
+  const toTV = homography(quad, [[0, 0], [1, 0], [1, 1], [0, 1]]), toCam = homography([[0, 0], [1, 0], [1, 1], [0, 1]], quad);
+  const target = [0.9, 0.9], want = applyH(toCam, ...target);
   for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
-    const i = (y * W + x) * 4, [u, v] = applyH(toTV, (x + .5) / W, (y + .5) / Hh), tv = u >= 0 && u <= 1 && v >= 0 && v <= 1;
-    const lamp = x > 600 && y < 20, n = (x * 7 + y * 13) % 25;
-    const glow = !tv && u > -0.15 && u < 1.15 && v > -0.15 && v < 1.15;   // wall lit up by the white flash
-    for (let k = 0; k < 3; k++) { A[i + k] = lamp ? 250 : tv ? 10 : 70 + n; B[i + k] = lamp ? 250 : tv ? 235 : 70 + n + (glow ? 70 : 5); }
+    const i = (y * W + x) * 4, [u, v] = applyH(toTV, (x + .5) / W, (y + .5) / Hh);
+    const marker = Math.abs(u - 0.9) < 0.05 * 9 / 16 * 1.0 + 0.028 && Math.abs(v - 0.9) < 0.05 && u <= 1 && v <= 1;
+    const glare = Math.hypot(x - 100, y - 300) < 6;          // small reflection, weaker than the marker
+    for (let k = 0; k < 3; k++) { A[i + k] = 90; B[i + k] = marker ? 240 : glare ? 160 : 80; }   // exposure dims the rest a bit
   }
-  const c = screenCorners(A, B, W, Hh);
-  c.forEach(([x, y], i) => assert(Math.abs(x - quad[i][0]) < 0.01 && Math.abs(y - quad[i][1]) < 0.01, `corner ${i}: ${x},${y} vs ${quad[i]}`));
-  assert.strictEqual(screenCorners(A, A, W, Hh), null, 'no flash, no corners');
+  const c = blobCenter(A, B, W, Hh);
+  assert(Math.abs(c[0] - want[0]) < 0.01 && Math.abs(c[1] - want[1]) < 0.01, `marker at ${c} vs ${want}`);
+  assert.strictEqual(blobCenter(A, A, W, Hh), null, 'no marker -> null');
 }
 console.log('core tests passed');

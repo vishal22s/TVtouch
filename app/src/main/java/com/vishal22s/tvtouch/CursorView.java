@@ -62,6 +62,13 @@ public class CursorView extends View {
             c.drawColor(t == 9 ? Color.WHITE : Color.BLACK);
             return;
         }
+        if (t >= 10 && t <= 13) {  // calibration marker: one small white square on black at TARGETS[t - 10]
+            c.drawColor(Color.BLACK);
+            float half = h * .05f, cx = TARGETS[t - 10][0] * w, cy = TARGETS[t - 10][1] * h;
+            fill.setColor(Color.WHITE);
+            c.drawRect(cx - half, cy - half, cx + half, cy + half, fill);
+            return;
+        }
         if (t >= 0 && t < 4) {
             float cx = TARGETS[t][0] * w, cy = TARGETS[t][1] * h;
             c.drawColor(0x88000000);
