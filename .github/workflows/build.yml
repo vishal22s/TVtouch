@@ -17,4 +17,4 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest tvtouch.apk --title "TV Touch app" --notes "versionCode=$(grep -o 'versionCode [0-9]*' app/build.gradle | grep -o '[0-9]*'). Install on Google TV with the Downloader app."
+          gh release create latest tvtouch.apk --title "TV Touch app" --notes "versionCode=$(grep -o 'versionCode [0-9]*' app/build.gradle | grep -o '[0-9]*') versionName=$(grep -o "versionName '[^']*'" app/build.gradle | cut -d"'" -f2). Install on Google TV with the Downloader app."
