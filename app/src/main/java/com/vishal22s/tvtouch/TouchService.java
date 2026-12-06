@@ -13,8 +13,16 @@ import android.util.Log;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.security.KeyFactory;
+import java.security.PrivateKey;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.KeyStore;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -35,53 +43,85 @@ public class TouchService extends AccessibilityService implements Server.Handler
     // Hide the cursor if the iPad stops sending (closed, asleep, out of Wi-Fi).
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
-            if (SystemClock.uptimeMillis() - lastUpdate > 1500) cursor.set(-1, -1, 0, -1);
+            if (SystemClock.uptimeMillis() - lastUpdate > 1500 && cursor != null) cursor.set(-1, -1, 0, -1);
             main.postDelayed(this, 500);
         }
     };
 
     @Override protected void onServiceConnected() {
-        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        cursor = new CursorView(this);
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
-        wm.addView(cursor, lp);
-        main.post(watchdog);
+        Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            saveError(e);
+            if (prev != null) prev.uncaughtException(t, e);
+        });
+        getSharedPreferences("tvtouch", MODE_PRIVATE).edit().remove("error").commit();  // fresh start, old error no longer relevant
+        try {
+            wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            cursor = new CursorView(this);
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            wm.addView(cursor, lp);
+            main.post(watchdog);
+        } catch (Throwable e) {  // keep the service alive and report instead of crashing
+            saveError(e);
+            cursor = null;
+        }
         new Thread(() -> {
             try {
-                KeyStore ks = KeyStore.getInstance("PKCS12");
-                try (InputStream in = getResources().openRawResource(R.raw.server)) { ks.load(in, "tvtouch".toCharArray()); }
-                KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-                kmf.init(ks, "tvtouch".toCharArray());
-                SSLContext ctx = SSLContext.getInstance("TLS");
-                ctx.init(kmf.getKeyManagers(), null, null);
-                socket = (SSLServerSocket) ctx.getServerSocketFactory().createServerSocket(PORT);
+                socket = (SSLServerSocket) sslContext().getServerSocketFactory().createServerSocket(PORT);
                 running = true;
                 new Server(socket, readAsset("index.html"), this).run();
-            } catch (Exception e) {
-                Log.e("TVTouch", "server failed", e);
+            } catch (Throwable e) {
+                saveError(e);
             }
             running = false;
         }).start();
     }
 
+    /** TLS from a plain DER key + certificate: works on every Android version, unlike PKCS12 files. */
+    private SSLContext sslContext() throws Exception {
+        PrivateKey key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(readRaw(R.raw.key)));
+        Certificate cert = CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(readRaw(R.raw.cert)));
+        KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+        ks.load(null, null);
+        ks.setKeyEntry("tvtouch", key, new char[0], new Certificate[]{cert});
+        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(ks, new char[0]);
+        SSLContext ctx = SSLContext.getInstance("TLS");
+        ctx.init(kmf.getKeyManagers(), null, null);
+        return ctx;
+    }
+
+    private void saveError(Throwable e) {
+        Log.e("TVTouch", "error", e);
+        StringWriter w = new StringWriter();
+        e.printStackTrace(new PrintWriter(w));
+        getSharedPreferences("tvtouch", MODE_PRIVATE).edit().putString("error", w.toString()).commit();
+    }
+
+    private byte[] readRaw(int id) throws Exception {
+        try (InputStream in = getResources().openRawResource(id)) { return readAll(in); }
+    }
+
     private byte[] readAsset(String name) throws Exception {
-        try (InputStream in = getAssets().open(name)) {
-            ByteArrayOutputStream b = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-            return b.toByteArray();
-        }
+        try (InputStream in = getAssets().open(name)) { return readAll(in); }
+    }
+
+    private static byte[] readAll(InputStream in) throws Exception {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+        return b.toByteArray();
     }
 
     @Override public void state(float x, float y, float p, int t) {
         lastUpdate = SystemClock.uptimeMillis();
-        main.post(() -> cursor.set(x, y, p, t));
+        main.post(() -> { if (cursor != null) cursor.set(x, y, p, t); });
     }
 
     @Override public void tap(float x, float y) {
@@ -94,7 +134,7 @@ public class TouchService extends AccessibilityService implements Server.Handler
             path.moveTo(Math.min(x * dm.widthPixels, dm.widthPixels - 1), Math.min(y * dm.heightPixels, dm.heightPixels - 1));
             dispatchGesture(new GestureDescription.Builder()
                     .addStroke(new GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null);
-            cursor.flash();
+            if (cursor != null) cursor.flash();
         });
     }
 
@@ -105,7 +145,7 @@ public class TouchService extends AccessibilityService implements Server.Handler
         running = false;
         main.removeCallbacksAndMessages(null);
         try { if (socket != null) socket.close(); } catch (Exception ignored) { }
-        if (cursor != null) wm.removeView(cursor);
+        try { if (cursor != null) wm.removeView(cursor); } catch (Exception ignored) { }
         super.onDestroy();
     }
 }

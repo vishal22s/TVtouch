@@ -49,6 +49,11 @@ public class MainActivity extends Activity {
                 ? "TV Touch is ON ✅  (Android " + Build.VERSION.RELEASE + ")\n\nOn your iPad, open Safari and go to:\n\nhttps://" + ip + ":" + TouchService.PORT
                   + "\n\nSafari will warn that the connection is not private.\nTap Show Details → visit this website → Visit Website."
                 : "TV Touch is OFF\n\nPress the button below, choose \"TV Touch\" and turn it on.\nThen come back to this screen.");
+        String err = getSharedPreferences("tvtouch", MODE_PRIVATE).getString("error", null);
+        if (err != null) {
+            info.setTextSize(TouchService.running ? 24 : 16);
+            info.append("\n\nLast error (send a photo of this):\n" + err.substring(0, Math.min(700, err.length())));
+        }
     }
 
     private static String ip() {

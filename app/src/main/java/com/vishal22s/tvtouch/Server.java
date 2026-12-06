@@ -53,7 +53,7 @@ public class Server implements Runnable {
                 if (parts.length < 2) return;
                 respond(out, route(parts[1]));
             }
-        } catch (IOException ignored) {
+        } catch (Exception ignored) {  // one bad connection must never crash the TV app
         }
     }
 
