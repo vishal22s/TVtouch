@@ -97,6 +97,10 @@ near(fromFlat(toFlat(0.3)), 0.3); near(toFlat(0), 0.25 / 1.5); near(fromFlat(1),
   const c = blobCenter(A, B, W, Hh);
   assert(Math.abs(c[0] - want[0]) < 0.01 && Math.abs(c[1] - want[1]) < 0.01, `marker at ${c} vs ${want}`);
   assert.strictEqual(blobCenter(A, A, W, Hh), null, 'no marker -> null');
+  const Bright = A.map(v => Math.min(255, v + 60));   // whole picture brightened by exposure, no marker
+  assert.strictEqual(blobCenter(A, Bright, W, Hh), null, 'exposure change alone is not a marker');
+  const both = B.map((v, i) => Math.min(255, v + 30));  // marker + exposure shift
+  const c2 = blobCenter(A, both, W, Hh); assert(c2 && Math.abs(c2[0] - want[0]) < 0.01, 'marker found despite exposure shift');
 }
 // Least-squares fit over a 4x4 grid with small noise and one bad point (reflection)
 {
