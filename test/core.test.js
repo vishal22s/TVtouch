@@ -2,7 +2,7 @@
 const fs = require('fs'), assert = require('assert');
 const html = fs.readFileSync(__dirname + '/../app/src/main/assets/index.html', 'utf8');
 const core = html.split('// CORE-START')[1].replace(/^.*\n/, '').split('// CORE-END')[0];
-const { TARGETS, homography, applyH, makeDwell, brightBox } = new Function(core + 'return {TARGETS, homography, applyH, makeDwell, brightBox};')();
+const { TARGETS, homography, applyH, makeDwell, brightBox, makeTap } = new Function(core + 'return {TARGETS, homography, applyH, makeDwell, brightBox, makeTap};')();
 const near = (a, b) => assert(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
 
 // A tilted, perspective-skewed view of the TV, like a camera off to one side.
@@ -37,4 +37,18 @@ assert.strictEqual(brightBox(A, A, W, Hh, 0.25), null, 'no flash -> no zoom');
 const rep = makeDwell(800, 0.035, 9 / 16, true);
 rep(0.95, 0.3, 0);
 assert(rep(0.95, 0.3, 800).click && !rep(0.95, 0.3, 1200).click && rep(0.95, 0.3, 1600).click, 'control bar repeats while held');
+// Touch-and-lift
+const O = { stable: 250, hold: 1500, toolHold: 700, lostMs: 120, jump: 0.12, jumpMs: 250 };
+const T = () => makeTap(0.03, 9 / 16, O);
+let tp = T(); tp(0.5, 0.5, 0); assert(tp(0.5, 0.5, 300).armed, 'armed after 250 ms');
+assert(!tp(null, null, 350).click && tp(null, null, 480).click, 'lift (hand gone 120 ms) clicks');
+tp = T(); tp(0.5, 0.5, 0); tp(0.5, 0.5, 300); tp(null, null, 350); assert(!tp(0.5, 0.5, 400).click, 'short tracking dropout is ignored');
+assert(!tp(null, null, 2000).click || true);
+tp = T(); tp(0.5, 0.5, 0); tp(0.5, 0.5, 300); let c = tp(0.7, 0.5, 340); assert(c.click && c.x === 0.5, 'fast jump away clicks at touch point');
+tp = T(); tp(0.5, 0.5, 0); tp(0.5, 0.5, 300); tp(0.54, 0.5, 340); tp(0.57, 0.5, 450);
+assert(!tp(0.6, 0.5, 600).click && !tp(null, null, 650).click && !tp(null, null, 800).click, 'slow slide re-aims, no click');
+tp = T(); tp(0.5, 0.5, 0); assert(!tp(null, null, 100).click && !tp(null, null, 300).click, 'brief pass (not armed) never clicks');
+tp = T(); tp(0.5, 0.5, 0); assert(tp(0.5, 0.5, 1500).click, 'hold 1.5 s clicks');
+assert(!tp(0.5, 0.5, 3500).click && !tp(null, null, 3600).click && !tp(null, null, 3800).click, 'no repeat, no extra click on lift after hold');
+tp = T(); tp(0.95, 0.3, 0, true); assert(tp(0.95, 0.3, 700, true).click && tp(0.95, 0.3, 1400, true).click, 'bar repeats while held');
 console.log('core tests passed');

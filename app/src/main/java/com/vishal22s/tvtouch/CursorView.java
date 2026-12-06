@@ -84,7 +84,7 @@ public class CursorView extends View {
         if (x >= 0) {
             float cx = x * w, cy = y * h;
             boolean flashing = SystemClock.uptimeMillis() < flashUntil;
-            fill.setColor(flashing ? 0xFF4CAF50 : 0xDDFFFFFF);
+            fill.setColor(flashing ? 0xFF4CAF50 : t == -3 ? 0xFF00E676 : 0xDDFFFFFF);  // green = armed, lift to tap
             c.drawCircle(cx, cy, (flashing ? 28 : 16) * u, fill);
             stroke.setColor(0xFF000000);
             stroke.setStrokeWidth(3 * u);
