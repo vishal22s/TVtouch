@@ -65,8 +65,17 @@ public class TouchService extends AccessibilityService implements Server.Handler
     @Override public void onCreate() { super.onCreate(); log(this, "service created"); }
     @Override public boolean onUnbind(android.content.Intent i) { log(this, "Android unbound the service"); return super.onUnbind(i); }
 
+    // Check GitHub for a newer version 1 minute after start, then every 6 hours.
+    private final Runnable updateCheck = new Runnable() {
+        @Override public void run() {
+            Updater.check(TouchService.this, false);
+            main.postDelayed(this, 6 * 60 * 60 * 1000L);
+        }
+    };
+
     @Override protected void onServiceConnected() {
         log(this, "service connected (switched on OK)");
+        main.postDelayed(updateCheck, 60 * 1000L);
         Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
             saveError(e);

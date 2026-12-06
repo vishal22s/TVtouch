@@ -32,8 +32,13 @@ public class MainActivity extends Activity {
         open.setText("Open Accessibility settings");
         open.setTextSize(22);
         open.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        Button update = new Button(this);
+        update.setText("Check for updates");
+        update.setTextSize(22);
+        update.setOnClickListener(v -> { Updater.check(this, true); info.append("\n\nChecking for updates… (result appears in the log)"); });
         root.addView(info);
         root.addView(open);
+        root.addView(update);
         setContentView(root);
         open.requestFocus();
     }
@@ -45,8 +50,10 @@ public class MainActivity extends Activity {
             info.setText("This TV runs Android " + Build.VERSION.RELEASE + ".\n\nTapping the screen needs Android 7.0 or newer, so TV Touch can't tap on this TV.");
             return;
         }
+        String v = "";
+        try { v = " v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) { }
         info.setText(TouchService.running
-                ? "TV Touch is ON ✅  (Android " + Build.VERSION.RELEASE + ")\n\nOn your iPad, open Safari and go to:\n\nhttps://" + ip + ":" + TouchService.port
+                ? "TV Touch" + v + " is ON ✅  (Android " + Build.VERSION.RELEASE + ")\n\nOn your iPad, open Safari and go to:\n\nhttps://" + ip + ":" + TouchService.port
                   + "\n\nSafari will warn that the connection is not private.\nTap Show Details → visit this website → Visit Website."
                 : "TV Touch is OFF\n\nPress the button below, choose \"TV Touch\" and turn it on.\nThen come back to this screen.");
         String log = getSharedPreferences("tvtouch", MODE_PRIVATE).getString("log", "");
