@@ -23,7 +23,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setPadding(80, 60, 80, 60);
         info = new TextView(this);
         info.setTextSize(24);
@@ -36,15 +36,18 @@ public class MainActivity extends Activity {
         update.setText("Check for updates");
         update.setTextSize(22);
         update.setOnClickListener(v -> { Updater.check(this, true); info.append("\n\nChecking for updates… (result appears in the log)"); });
-        root.addView(info);
-        root.addView(open);
+        root.addView(open);    // buttons first: the log below can get long
         root.addView(update);
-        setContentView(root);
+        root.addView(info);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(root);
+        setContentView(scroll);
         open.requestFocus();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        Updater.check(this, false);  // opening the app is enough to get the newest version
         String ip = ip();
         if (Build.VERSION.SDK_INT < 24) {
             info.setText("This TV runs Android " + Build.VERSION.RELEASE + ".\n\nTapping the screen needs Android 7.0 or newer, so TV Touch can't tap on this TV.");
