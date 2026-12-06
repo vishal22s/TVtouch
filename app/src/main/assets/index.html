@@ -22,6 +22,7 @@
 <button id="start">Start</button>
 <button id="recal" hidden>Calibrate again</button>
 <button id="tut" hidden>Tutorial</button>
+<button id="cam" hidden>Switch camera</button>
 <button id="skip" hidden>Skip step</button>
 <div id="wrap"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
 <small>☝️ Point = move cursor · 🤏 Pinch & let go = open · 🤏 Pinch & drag = arrow keys · 🖐️ Open-hand swipe: ← Back, → Home, ↑ Volume +, ↓ Volume −. The preview shows the zoomed TV area. Keep this page open; the iPad will stay awake.</small>
@@ -164,7 +165,21 @@ function main() {
   let H = null, calPts = [], calStep = -1, zoom = null;  // zoom: TV area of the camera image, {x,y,w,h} 0..1
   const crop = document.createElement('canvas'), cctx = crop.getContext('2d', { willReadFrequently: true });      // calStep 0..3 while calibrating, -1 when running
   let dwell, gestures, sx = null, sy = null, busy = false, lastSend = 0, failed = false;
-  try { const s = JSON.parse(localStorage.getItem('tvtouch')); if (s && s.H) { H = s.H; calPts = s.pts; zoom = s.zoom || null; } } catch (e) {}
+  // Each camera has its own calibration ('tvtouch' = back camera, saved before camera switching existed).
+  let facing = 'environment';
+  try { facing = localStorage.getItem('tvtouch-cam') || 'environment'; } catch (e) {}
+  const calKey = () => facing === 'environment' ? 'tvtouch' : 'tvtouch-' + facing;
+  function loadCalibration() {
+    H = null; calPts = []; zoom = null;
+    try { const s = JSON.parse(localStorage.getItem(calKey())); if (s && s.H) { H = s.H; calPts = s.pts; zoom = s.zoom || null; } } catch (e) {}
+  }
+  loadCalibration();
+  async function openCamera() {
+    if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
+    video.srcObject = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    await video.play();
+  }
 
   function send(path, force) {
     const now = performance.now();
@@ -308,7 +323,7 @@ function main() {
         if (calStep === 4) {
           H = homography(calPts, TARGETS);
           if (!H) { say('Calibration failed (points too close). Starting again.'); startCalibration(); return; }
-          try { localStorage.setItem('tvtouch', JSON.stringify({ H, pts: calPts, zoom })); } catch (e) {}
+          try { localStorage.setItem(calKey(), JSON.stringify({ H, pts: calPts, zoom })); } catch (e) {}
           send('/s?x=-1&y=-1&p=0&t=-1', true);
           startRunning();
         } else say(calText());
@@ -367,9 +382,7 @@ function main() {
     $('start').disabled = true;
     say('Starting camera…');
     try {
-      video.srcObject = await navigator.mediaDevices.getUserMedia({
-        audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
-      await video.play();
+      await openCamera();
     } catch (e) {
       say('Camera blocked. Allow camera access for this site in Safari (aA menu → Website Settings), then reload.');
       $('start').disabled = false; return;
@@ -393,7 +406,7 @@ function main() {
       $('start').disabled = false; return;
     }
 
-    $('start').hidden = true; $('recal').hidden = false; $('tut').hidden = false;
+    $('start').hidden = true; $('recal').hidden = false; $('tut').hidden = false; $('cam').hidden = false;
     if (H) startRunning(); else startCalibration();
 
     let lastTime = -1;
@@ -430,6 +443,15 @@ function main() {
 
   $('start').onclick = start;
   $('recal').onclick = startCalibration;
+  $('cam').onclick = async () => {
+    if (calStep === -2) return;   // busy finding the TV
+    facing = facing === 'environment' ? 'user' : 'environment';
+    try { localStorage.setItem('tvtouch-cam', facing); } catch (e) {}
+    say(`Switching to the ${facing === 'user' ? 'front' : 'back'} camera…`);
+    try { await openCamera(); } catch (e) { say('Could not open that camera.'); return; }
+    loadCalibration();
+    if (H) startRunning(); else startCalibration();   // a camera you haven't used yet needs calibrating once
+  };
   $('tut').onclick = () => { if (H && calStep === -1) startTutorial(); };
   $('skip').onclick = () => { if (tut) nextStep(); };
   document.addEventListener('visibilitychange', () => {
