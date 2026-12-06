@@ -164,6 +164,8 @@ public class TouchService extends AccessibilityService implements Server.Handler
             wm.getDefaultDisplay().getRealMetrics(dm);
             int px = (int) Math.min(x * dm.widthPixels, dm.widthPixels - 1), py = (int) Math.min(y * dm.heightPixels, dm.heightPixels - 1);
             if (cursor != null) cursor.flash();
+            int tool = CursorView.toolAt(x, y);
+            if (tool >= 0) { pressTool(tool); return; }
             // TV apps (home screen, most launchers) ignore touch, so press the button under the finger like the remote's OK does.
             if (clickNodeAt(px, py)) return;
             if (Build.VERSION.SDK_INT < 24) return;  // gestures need Android 7.0+
@@ -172,6 +174,14 @@ public class TouchService extends AccessibilityService implements Server.Handler
             dispatchGesture(new GestureDescription.Builder()
                     .addStroke(new GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null);
         });
+    }
+
+    // Same order as CursorView.TOOL. D-pad actions exist from Android 13 (API 33).
+    private static final int[] TOOL_ACTIONS = {16, 17, 18, 19, 20, GLOBAL_ACTION_BACK, GLOBAL_ACTION_HOME};
+
+    private void pressTool(int i) {
+        boolean ok = performGlobalAction(TOOL_ACTIONS[i]);
+        log(this, "button " + CursorView.TOOL[i] + (ok ? " OK" : " refused"));
     }
 
     private boolean clickNodeAt(int x, int y) {

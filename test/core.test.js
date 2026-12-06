@@ -34,4 +34,7 @@ const near1 = (a, b) => assert(Math.abs(a - b) < 0.01, `${a} vs ${b}`);
 near1(z.x, 100 / W); near1(z.w, 100 / W); near1(z.y, 50 / Hh); near1(z.h, 60 / Hh);
 const zm = brightBox(A, B, W, Hh, 0.25); assert(zm.x < z.x && zm.x + zm.w > z.x + z.w, 'margin widens box');
 assert.strictEqual(brightBox(A, A, W, Hh, 0.25), null, 'no flash -> no zoom');
+const rep = makeDwell(800, 0.035, 9 / 16, true);
+rep(0.95, 0.3, 0);
+assert(rep(0.95, 0.3, 800).click && !rep(0.95, 0.3, 1200).click && rep(0.95, 0.3, 1600).click, 'control bar repeats while held');
 console.log('core tests passed');

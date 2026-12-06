@@ -22,11 +22,12 @@
 <button id="start">Start</button>
 <button id="recal" hidden>Calibrate again</button>
 <div id="wrap"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
-<small>Auto-zoom: the preview shows only the TV area that is being watched. Hold your finger still on the TV for 2 seconds to tap. Keep this page open; the iPad will stay awake.</small>
+<small>Hold your finger still on the TV for 2 seconds to tap. Use the bar on the right edge of the TV (▲ ▼ ◀ ▶ OK Back Home) like a remote: 0.8 s to press, keep holding to repeat. The preview shows the zoomed TV area. Keep this page open; the iPad will stay awake.</small>
 
 <script>
 // CORE-START (pure logic, tested with node)
 const TARGETS = [[.1, .1], [.9, .1], [.9, .9], [.1, .9]]; // must match CursorView.TARGETS
+const TOOL_X = 0.92, TOOL_Y0 = 0.1, TOOL_Y1 = 0.9;           // remote-control bar, must match CursorView
 
 // 3x3 perspective transform taking 4 src points to 4 dst points (camera view -> TV screen).
 function homography(src, dst) {
@@ -56,8 +57,9 @@ function applyH(H, x, y) {
   return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
 }
 
-// "Hold still for `hold` ms within `radius` = click". After a click the finger must move or leave before the next one.
-function makeDwell(hold, radius, aspect) {
+// "Hold still for `hold` ms within `radius` = click". After a click the finger must move or leave before the next one,
+// unless `repeat` is set (control-bar buttons): then holding keeps pressing every `hold` ms.
+function makeDwell(hold, radius, aspect, repeat) {
   let ax = 0, ay = 0, start = null, armed = true;
   return function step(x, y, t) {
     if (x == null) { start = null; armed = true; return { p: 0 }; }
@@ -66,7 +68,7 @@ function makeDwell(hold, radius, aspect) {
     }
     if (!armed) return { p: 0 };
     const p = Math.min(1, (t - start) / hold);
-    if (p >= 1) { armed = false; return { p: 1, click: true, x: ax, y: ay }; }
+    if (p >= 1) { if (repeat) start = t; else armed = false; return { p: 1, click: true, x: ax, y: ay }; }
     return { p };
   };
 }
@@ -104,7 +106,7 @@ function main() {
 
   let H = null, calPts = [], calStep = -1, zoom = null;  // zoom: TV area of the camera image, {x,y,w,h} 0..1
   const crop = document.createElement('canvas'), cctx = crop.getContext('2d', { willReadFrequently: true });      // calStep 0..3 while calibrating, -1 when running
-  let dwell, sx = null, sy = null, busy = false, lastSend = 0, failed = false;
+  let dwell, toolDwell, sx = null, sy = null, busy = false, lastSend = 0, failed = false;
   try { const s = JSON.parse(localStorage.getItem('tvtouch')); if (s && s.H) { H = s.H; calPts = s.pts; zoom = s.zoom || null; } } catch (e) {}
 
   function send(path, force) {
@@ -149,7 +151,8 @@ function main() {
   }
   function startRunning() {
     calStep = -1; sx = sy = null;
-    dwell = makeDwell(HOLD, 0.025, 9 / 16); // radius in TV widths (~50 px on a 1080p TV)
+    dwell = makeDwell(HOLD, 0.035, 9 / 16);            // radius in TV widths (~65 px on a 1080p TV)
+    toolDwell = makeDwell(800, 0.035, 9 / 16, true);   // control bar: quicker, repeats while held
     say(runText);
   }
 
@@ -172,11 +175,13 @@ function main() {
     }
     let pt = tip && applyH(H, tip[0], tip[1]);
     if (pt && (pt[0] < -0.05 || pt[0] > 1.05 || pt[1] < -0.05 || pt[1] > 1.05)) pt = null; // finger is off the TV
-    if (!pt) { sx = sy = null; dwell(null); send('/s?x=-1&y=-1&p=0&t=-1'); return; }
+    if (!pt) { sx = sy = null; dwell(null); toolDwell(null); send('/s?x=-1&y=-1&p=0&t=-1'); return; }
     const x = Math.min(1, Math.max(0, pt[0])), y = Math.min(1, Math.max(0, pt[1]));
-    sx = sx === null ? x : sx * 0.5 + x * 0.5;   // smooth out hand shake
-    sy = sy === null ? y : sy * 0.5 + y * 0.5;
-    const d = dwell(sx, sy, now);
+    sx = sx === null ? x : sx * 0.65 + x * 0.35;   // smooth out hand shake
+    sy = sy === null ? y : sy * 0.65 + y * 0.35;
+    const onTool = sx >= TOOL_X && sy >= TOOL_Y0 && sy < TOOL_Y1;
+    (onTool ? dwell : toolDwell)(null);             // reset the timer you are not using
+    const d = (onTool ? toolDwell : dwell)(sx, sy, now);
     if (d.click) send(`/c?x=${r(d.x)}&y=${r(d.y)}`, true);
     else send(`/s?x=${r(sx)}&y=${r(sy)}&p=${r(d.p)}&t=-1`);
   }

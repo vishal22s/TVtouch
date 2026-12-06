@@ -13,6 +13,16 @@ public class CursorView extends View {
     // Must match TARGETS in index.html.
     static final float[][] TARGETS = {{.1f, .1f}, {.9f, .1f}, {.9f, .9f}, {.1f, .9f}};
 
+    // Remote-control bar on the right edge. Must match TOOL_X / TOOL_Y0 / TOOL_Y1 in index.html.
+    static final float TOOL_X = .92f, TOOL_Y0 = .1f, TOOL_Y1 = .9f;
+    static final String[] TOOL = {"▲", "▼", "◀", "▶", "OK", "Back", "Home"};
+
+    /** Which control-bar button is at (x, y), or -1. */
+    static int toolAt(float x, float y) {
+        if (x < TOOL_X || y < TOOL_Y0 || y >= TOOL_Y1) return -1;
+        return (int) ((y - TOOL_Y0) / (TOOL_Y1 - TOOL_Y0) * TOOL.length);
+    }
+
     private float x = -1, y = -1, p;
     private int t = -1;
     private long flashUntil;
@@ -59,6 +69,17 @@ public class CursorView extends View {
             ring(c, cx, cy, 75 * u, 0xFF4CAF50, u);
             text.setTextSize(44 * u);
             c.drawText("Calibration " + (t + 1) + " of 4: touch the red dot and hold still", w / 2, h / 2, text);
+        }
+        if (x >= 0 && t < 0) {  // control bar shows while your hand is tracked
+            int hover = toolAt(x, y);
+            float bh = (TOOL_Y1 - TOOL_Y0) * h / TOOL.length, left = TOOL_X * w;
+            text.setTextSize(Math.min(bh * 0.38f, 34 * u));
+            for (int i = 0; i < TOOL.length; i++) {
+                float top = TOOL_Y0 * h + i * bh;
+                fill.setColor(i == hover ? 0xEE1E88E5 : 0xAA000000);
+                c.drawRoundRect(new RectF(left + 4 * u, top + 3 * u, w - 6 * u, top + bh - 3 * u), 14 * u, 14 * u, fill);
+                c.drawText(TOOL[i], (left + w) / 2, top + bh / 2 + text.getTextSize() / 3, text);
+            }
         }
         if (x >= 0) {
             float cx = x * w, cy = y * h;
