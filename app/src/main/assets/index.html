@@ -12,6 +12,8 @@
   #wrap { position: relative; display: inline-block; max-width: 100%; }
   video, canvas { display: block; max-width: 100%; max-height: 72vh; }
   canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  canvas.zoomed { position: absolute; width: auto; height: auto; max-width: 100%; max-height: 72vh; left: 50%; transform: translateX(-50%); }
+  #wrap { min-height: 40vh; }
   small { color: #999; display: block; margin: 8px; }
 </style>
 </head>
@@ -20,7 +22,7 @@
 <button id="start">Start</button>
 <button id="recal" hidden>Calibrate again</button>
 <div id="wrap"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
-<small>Auto-zoom: the yellow box is the area being watched. Hold your finger still on the TV for 2 seconds to tap. Keep this page open; the iPad will stay awake.</small>
+<small>Auto-zoom: the preview shows only the TV area that is being watched. Hold your finger still on the TV for 2 seconds to tap. Keep this page open; the iPad will stay awake.</small>
 
 <script>
 // CORE-START (pure logic, tested with node)
@@ -179,20 +181,25 @@ function main() {
     else send(`/s?x=${r(sx)}&y=${r(sy)}&p=${r(d.p)}&t=-1`);
   }
 
+  // Preview: when zoomed, show only the TV area, enlarged, so you see what the tracker sees.
   function draw(tip) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const W = canvas.width, Hh = canvas.height;
+    const z = zoom || { x: 0, y: 0, w: 1, h: 1 };
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const W = Math.round(z.w * vw), Hh = Math.round(z.h * vh);
+    if (canvas.width !== W || canvas.height !== Hh) { canvas.width = W; canvas.height = Hh; }
+    video.style.visibility = zoom ? 'hidden' : 'visible';
+    canvas.classList.toggle('zoomed', !!zoom);
+    if (zoom) ctx.drawImage(video, z.x * vw, z.y * vh, W, Hh, 0, 0, W, Hh);
+    else ctx.clearRect(0, 0, W, Hh);
+    const P = (x, y) => [(x - z.x) / z.w * W, (y - z.y) / z.h * Hh];
     if (calPts.length) {
       ctx.strokeStyle = '#4caf50'; ctx.lineWidth = 4; ctx.beginPath();
-      calPts.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * Hh) : ctx.moveTo(x * W, y * Hh));
+      calPts.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); });
       if (calPts.length === 4) ctx.closePath();
       ctx.stroke();
     }
-    if (zoom) {
-      ctx.strokeStyle = '#ffd600'; ctx.lineWidth = 3; ctx.setLineDash([12, 8]);
-      ctx.strokeRect(zoom.x * W, zoom.y * Hh, zoom.w * W, zoom.h * Hh); ctx.setLineDash([]);
-    }
-    if (tip) { ctx.fillStyle = '#ff1744'; ctx.beginPath(); ctx.arc(tip[0] * W, tip[1] * Hh, 10, 0, 7); ctx.fill(); }
+    if (zoom) { ctx.fillStyle = '#ffd600'; ctx.font = `${Math.round(Hh / 18)}px sans-serif`; ctx.fillText(`🔍 ${(1 / Math.max(z.w, z.h)).toFixed(1)}× zoom`, 10, Hh / 14); }
+    if (tip) { const [a, b] = P(tip[0], tip[1]); ctx.fillStyle = '#ff1744'; ctx.beginPath(); ctx.arc(a, b, Math.max(8, W / 80), 0, 7); ctx.fill(); }
   }
 
   async function start() {
@@ -206,7 +213,6 @@ function main() {
       say('Camera blocked. Allow camera access for this site in Safari (aA menu → Website Settings), then reload.');
       $('start').disabled = false; return;
     }
-    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
     try { await navigator.wakeLock.request('screen'); } catch (e) {}  // keep the iPad awake (iPadOS 16.4+)
 
     say('Loading hand tracking (first time takes a few seconds)…');
