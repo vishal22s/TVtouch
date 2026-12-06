@@ -31,7 +31,9 @@ import javax.net.ssl.SSLServerSocket;
 
 /** Runs while enabled in Accessibility settings: draws the cursor over every app and performs taps. */
 public class TouchService extends AccessibilityService implements Server.Handler {
-    static final int PORT = 8443;
+    // Some TVs already use 8443 for a built-in service, so try a few.
+    static final int[] PORTS = {8443, 9443, 18443, 28443, 38443};
+    static volatile int port = PORTS[0];
     static volatile boolean running;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -86,9 +88,14 @@ public class TouchService extends AccessibilityService implements Server.Handler
         }
         new Thread(() -> {
             try {
-                socket = (SSLServerSocket) sslContext().getServerSocketFactory().createServerSocket(PORT);
+                SSLContext ctx = sslContext();
+                for (int p : PORTS) {
+                    try { socket = (SSLServerSocket) ctx.getServerSocketFactory().createServerSocket(p); port = p; break; }
+                    catch (java.net.BindException busy) { log(this, "port " + p + " busy, trying next"); }
+                }
+                if (socket == null) throw new java.io.IOException("all ports busy");
                 running = true;
-                log(this, "server started on port " + PORT);
+                log(this, "server started on port " + port);
                 new Server(socket, readAsset("index.html"), this).run();
             } catch (Throwable e) {
                 saveError(e);

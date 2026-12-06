@@ -46,7 +46,7 @@ public class MainActivity extends Activity {
             return;
         }
         info.setText(TouchService.running
-                ? "TV Touch is ON ✅  (Android " + Build.VERSION.RELEASE + ")\n\nOn your iPad, open Safari and go to:\n\nhttps://" + ip + ":" + TouchService.PORT
+                ? "TV Touch is ON ✅  (Android " + Build.VERSION.RELEASE + ")\n\nOn your iPad, open Safari and go to:\n\nhttps://" + ip + ":" + TouchService.port
                   + "\n\nSafari will warn that the connection is not private.\nTap Show Details → visit this website → Visit Website."
                 : "TV Touch is OFF\n\nPress the button below, choose \"TV Touch\" and turn it on.\nThen come back to this screen.");
         String log = getSharedPreferences("tvtouch", MODE_PRIVATE).getString("log", "");
