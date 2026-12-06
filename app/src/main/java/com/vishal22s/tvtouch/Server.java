@@ -16,6 +16,8 @@ public class Server implements Runnable {
         /** x,y in 0..1 of the TV screen (x < 0 hides the cursor), p = hold progress 0..1, t = calibration target 0..3 or -1. */
         void state(float x, float y, float p, int t);
         void tap(float x, float y);
+        /** Gesture action: back, home, up, down, left, right, volup, voldown. Returns false for an unknown name. */
+        boolean key(String action);
     }
 
     private final ServerSocket socket;
@@ -71,6 +73,9 @@ public class Server implements Runnable {
                     return new Object[]{204, null, new byte[0]};
                 case "/c":
                     handler.tap(clamp(f(a, "x")), clamp(f(a, "y")));
+                    return new Object[]{204, null, new byte[0]};
+                case "/k":
+                    if (a.get("a") == null || !handler.key(a.get("a"))) throw new IllegalArgumentException("a");
                     return new Object[]{204, null, new byte[0]};
                 default:
                     return new Object[]{404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8)};

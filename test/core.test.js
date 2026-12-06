@@ -2,7 +2,7 @@
 const fs = require('fs'), assert = require('assert');
 const html = fs.readFileSync(__dirname + '/../app/src/main/assets/index.html', 'utf8');
 const core = html.split('// CORE-START')[1].replace(/^.*\n/, '').split('// CORE-END')[0];
-const { TARGETS, homography, applyH, makeDwell, brightBox, makeTap } = new Function(core + 'return {TARGETS, homography, applyH, makeDwell, brightBox, makeTap};')();
+const { TARGETS, homography, applyH, makeDwell, brightBox, handPose, makeGestures } = new Function(core + 'return {TARGETS, homography, applyH, makeDwell, brightBox, handPose, makeGestures};')();
 const near = (a, b) => assert(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
 
 // A tilted, perspective-skewed view of the TV, like a camera off to one side.
@@ -37,18 +37,46 @@ assert.strictEqual(brightBox(A, A, W, Hh, 0.25), null, 'no flash -> no zoom');
 const rep = makeDwell(800, 0.035, 9 / 16, true);
 rep(0.95, 0.3, 0);
 assert(rep(0.95, 0.3, 800).click && !rep(0.95, 0.3, 1200).click && rep(0.95, 0.3, 1600).click, 'control bar repeats while held');
-// Touch-and-lift
-const O = { stable: 250, hold: 1500, toolHold: 700, lostMs: 120, jump: 0.12, jumpMs: 250 };
-const T = () => makeTap(0.03, 9 / 16, O);
-let tp = T(); tp(0.5, 0.5, 0); assert(tp(0.5, 0.5, 300).armed, 'armed after 250 ms');
-assert(!tp(null, null, 350).click && tp(null, null, 480).click, 'lift (hand gone 120 ms) clicks');
-tp = T(); tp(0.5, 0.5, 0); tp(0.5, 0.5, 300); tp(null, null, 350); assert(!tp(0.5, 0.5, 400).click, 'short tracking dropout is ignored');
-assert(!tp(null, null, 2000).click || true);
-tp = T(); tp(0.5, 0.5, 0); tp(0.5, 0.5, 300); let c = tp(0.7, 0.5, 340); assert(c.click && c.x === 0.5, 'fast jump away clicks at touch point');
-tp = T(); tp(0.5, 0.5, 0); tp(0.5, 0.5, 300); tp(0.54, 0.5, 340); tp(0.57, 0.5, 450);
-assert(!tp(0.6, 0.5, 600).click && !tp(null, null, 650).click && !tp(null, null, 800).click, 'slow slide re-aims, no click');
-tp = T(); tp(0.5, 0.5, 0); assert(!tp(null, null, 100).click && !tp(null, null, 300).click, 'brief pass (not armed) never clicks');
-tp = T(); tp(0.5, 0.5, 0); assert(tp(0.5, 0.5, 1500).click, 'hold 1.5 s clicks');
-assert(!tp(0.5, 0.5, 3500).click && !tp(null, null, 3600).click && !tp(null, null, 3800).click, 'no repeat, no extra click on lift after hold');
-tp = T(); tp(0.95, 0.3, 0, true); assert(tp(0.95, 0.3, 700, true).click && tp(0.95, 0.3, 1400, true).click, 'bar repeats while held');
+// Hand shapes. Build a simple 2D hand: wrist at (0,0), fingers pointing up (negative y).
+function hand({ fingersOut, thumbAtIndex }) {
+  const L = Array.from({ length: 21 }, () => ({ x: 0, y: 0 }));
+  const set = (i, x, y) => { L[i] = { x, y }; };
+  set(0, 0, 0); set(9, 0, -100);                                  // wrist, middle knuckle (hand size 100)
+  [[5, 6, 8, -30], [9, 10, 12, 0], [13, 14, 16, 30], [17, 18, 20, 55]].forEach(([k, pip, tip, x], i) => {
+    set(k, x, -100); set(pip, x, -140);
+    set(tip, x, fingersOut[i] ? -190 : -110);                     // curled tip folds back toward the palm
+  });
+  set(5, -30, -100);
+  if (thumbAtIndex) set(4, L[8].x + 5, L[8].y + 5); else set(4, -110, -60);
+  return L;
+}
+const open = handPose(hand({ fingersOut: [1, 1, 1, 1] }));
+assert(open.open && open.pinch > 0.45, 'open palm detected');
+const point = handPose(hand({ fingersOut: [1, 0, 0, 0] }));
+assert(!point.open && point.pinch > 0.45, 'pointing is not open palm or pinch');
+const pin = handPose(hand({ fingersOut: [1, 0, 0, 0], thumbAtIndex: true }));
+assert(!pin.open && pin.pinch < 0.3, 'pinch detected');
+
+const GO = { pinchIn: 0.3, pinchOut: 0.45, lookback: 150, dragStep: 0.08, swipe: 0.25, swipeMs: 450, cooldown: 700, aspect: 9 / 16 };
+const F = (t, x, y, pinch = 1, openHand = false) => ({ t, tip: x == null ? null : [x, y], palm: x == null ? null : [x, y], open: openHand, pinch });
+let g = makeGestures(GO);
+assert.deepStrictEqual(g(F(0, 0.4, 0.5)).cursor, [0.4, 0.5], 'point moves cursor');
+g(F(100, 0.4, 0.5)); g(F(200, 0.41, 0.52));                       // thumb coming in nudges the finger a bit
+let o = g(F(240, 0.42, 0.53, 0.2));
+assert(o.pinched && o.cursor[0] === 0.4, 'pinch aims where you pointed just before');
+assert(g(F(300, 0.42, 0.53, 0.4)).pinched, 'hysteresis keeps pinch until clearly open');
+o = g(F(340, 0.42, 0.53, 0.6)); assert(o.click && o.click[0] === 0.4, 'release clicks');
+
+g = makeGestures(GO); g(F(0, 0.5, 0.5)); g(F(50, 0.5, 0.5, 0.2));
+o = g(F(100, 0.6, 0.5, 0.2)); assert.strictEqual(o.key, 'right', 'pinch-drag right = arrow right');
+o = g(F(150, 0.6, 0.7, 0.2)); assert.strictEqual(o.key, 'down', 'pinch-drag down = arrow down');
+assert(!g(F(200, 0.6, 0.7, 0.8)).click, 'no click after dragging');
+
+const swipe = (pts) => { const gg = makeGestures(GO); let k; pts.forEach(([t, x, y]) => { const r = gg(F(t, x, y, 1, true)); if (r.key) k = k || r.key; }); return k; };
+assert.strictEqual(swipe([[0, .8, .5], [100, .65, .5], [200, .5, .5], [300, .4, .5]]), 'back', 'open hand right-to-left = back');
+assert.strictEqual(swipe([[0, .2, .5], [100, .35, .5], [200, .5, .52]]), 'home', 'open hand left-to-right = home');
+assert.strictEqual(swipe([[0, .5, .8], [100, .5, .6], [200, .5, .45]]), 'volup', 'open hand up = volume up');
+assert.strictEqual(swipe([[0, .5, .5], [400, .52, .52], [800, .55, .5]]), undefined, 'slow drift is not a swipe');
+g = makeGestures(GO); [[0, .8], [100, .6], [200, .4], [300, .2], [400, .05]].forEach(([t, x]) => g(F(t, x, .5, 1, true)));
+assert(!g(F(500, .8, .5, 1, true)).key, 'one swipe fires once (cooldown)');
 console.log('core tests passed');

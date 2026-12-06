@@ -8,24 +8,15 @@ import android.graphics.RectF;
 import android.os.SystemClock;
 import android.view.View;
 
-/** Transparent full-screen layer: the finger cursor with its 2-second fill ring, and the calibration targets. */
+/** Transparent full-screen layer: the finger cursor, gesture labels, and the calibration targets. */
 public class CursorView extends View {
     // Must match TARGETS in index.html.
     static final float[][] TARGETS = {{.1f, .1f}, {.9f, .1f}, {.9f, .9f}, {.1f, .9f}};
 
-    // Remote-control bar on the right edge. Must match TOOL_X / TOOL_Y0 / TOOL_Y1 in index.html.
-    static final float TOOL_X = .92f, TOOL_Y0 = .1f, TOOL_Y1 = .9f;
-    static final String[] TOOL = {"▲", "▼", "◀", "▶", "OK", "Back", "Home"};
-
-    /** Which control-bar button is at (x, y), or -1. */
-    static int toolAt(float x, float y) {
-        if (x < TOOL_X || y < TOOL_Y0 || y >= TOOL_Y1) return -1;
-        return (int) ((y - TOOL_Y0) / (TOOL_Y1 - TOOL_Y0) * TOOL.length);
-    }
-
     private float x = -1, y = -1, p;
     private int t = -1;
-    private long flashUntil;
+    private long flashUntil, labelUntil;
+    private String label;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -51,6 +42,14 @@ public class CursorView extends View {
         postDelayed(this::invalidate, 320);
     }
 
+    /** Shows a short gesture name (like "◀ Back") at the bottom of the TV for a moment. */
+    void label(String msg) {
+        label = msg;
+        labelUntil = SystemClock.uptimeMillis() + 900;
+        invalidate();
+        postDelayed(this::invalidate, 920);
+    }
+
     @Override protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight(), u = h / 1080f;  // scale with screen size
         if (t == 8 || t == 9) {  // auto-zoom: iPad compares a black and a white frame to find the TV
@@ -70,27 +69,26 @@ public class CursorView extends View {
             text.setTextSize(44 * u);
             c.drawText("Calibration " + (t + 1) + " of 4: touch the red dot and hold still", w / 2, h / 2, text);
         }
-        if (x >= 0 && t < 0) {  // control bar shows while your hand is tracked
-            int hover = toolAt(x, y);
-            float bh = (TOOL_Y1 - TOOL_Y0) * h / TOOL.length, left = TOOL_X * w;
-            text.setTextSize(Math.min(bh * 0.38f, 34 * u));
-            for (int i = 0; i < TOOL.length; i++) {
-                float top = TOOL_Y0 * h + i * bh;
-                fill.setColor(i == hover ? 0xEE1E88E5 : 0xAA000000);
-                c.drawRoundRect(new RectF(left + 4 * u, top + 3 * u, w - 6 * u, top + bh - 3 * u), 14 * u, 14 * u, fill);
-                c.drawText(TOOL[i], (left + w) / 2, top + bh / 2 + text.getTextSize() / 3, text);
-            }
-        }
         if (x >= 0) {
             float cx = x * w, cy = y * h;
             boolean flashing = SystemClock.uptimeMillis() < flashUntil;
-            fill.setColor(flashing ? 0xFF4CAF50 : t == -3 ? 0xFF00E676 : 0xDDFFFFFF);  // green = armed, lift to tap
+            fill.setColor(flashing ? 0xFF4CAF50 : t == -3 ? 0xFF00E676 : 0xDDFFFFFF);  // green = pinching
             c.drawCircle(cx, cy, (flashing ? 28 : 16) * u, fill);
             stroke.setColor(0xFF000000);
             stroke.setStrokeWidth(3 * u);
             c.drawCircle(cx, cy, 16 * u, stroke);
             if (t < 0) ring(c, cx, cy, 40 * u, 0xFF2196F3, u);
         }
+        drawLabel(c, w, h, u);
+    }
+
+    private void drawLabel(Canvas c, float w, float h, float u) {
+        if (label == null || SystemClock.uptimeMillis() >= labelUntil) return;
+        text.setTextSize(56 * u);
+        float tw = text.measureText(label) / 2 + 40 * u;
+        fill.setColor(0xCC000000);
+        c.drawRoundRect(new RectF(w / 2 - tw, h * .82f - 70 * u, w / 2 + tw, h * .82f + 30 * u), 30 * u, 30 * u, fill);
+        c.drawText(label, w / 2, h * .82f, text);
     }
 
     private void ring(Canvas c, float cx, float cy, float r, int color, float u) {

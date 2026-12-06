@@ -164,8 +164,6 @@ public class TouchService extends AccessibilityService implements Server.Handler
             wm.getDefaultDisplay().getRealMetrics(dm);
             int px = (int) Math.min(x * dm.widthPixels, dm.widthPixels - 1), py = (int) Math.min(y * dm.heightPixels, dm.heightPixels - 1);
             if (cursor != null) cursor.flash();
-            int tool = CursorView.toolAt(x, y);
-            if (tool >= 0) { pressTool(tool); return; }
             // TV apps (home screen, most launchers) ignore touch, so press the button under the finger like the remote's OK does.
             if (clickNodeAt(px, py)) return;
             if (Build.VERSION.SDK_INT < 24) return;  // gestures need Android 7.0+
@@ -176,12 +174,32 @@ public class TouchService extends AccessibilityService implements Server.Handler
         });
     }
 
-    // Same order as CursorView.TOOL. D-pad actions exist from Android 13 (API 33).
-    private static final int[] TOOL_ACTIONS = {16, 17, 18, 19, 20, GLOBAL_ACTION_BACK, GLOBAL_ACTION_HOME};
-
-    private void pressTool(int i) {
-        boolean ok = performGlobalAction(TOOL_ACTIONS[i]);
-        log(this, "button " + CursorView.TOOL[i] + (ok ? " OK" : " refused"));
+    @Override public boolean key(String a) {
+        int action;
+        String label;
+        switch (a) {  // D-pad global actions exist from Android 13 (API 33)
+            case "back": action = GLOBAL_ACTION_BACK; label = "◀  Back"; break;
+            case "home": action = GLOBAL_ACTION_HOME; label = "⌂  Home"; break;
+            case "up": action = 16; label = "▲"; break;
+            case "down": action = 17; label = "▼"; break;
+            case "left": action = 18; label = "◀"; break;
+            case "right": action = 19; label = "▶"; break;
+            case "volup": case "voldown": action = 0; label = a.equals("volup") ? "🔊  Volume +" : "🔉  Volume −"; break;
+            default: return false;
+        }
+        lastUpdate = SystemClock.uptimeMillis();
+        main.post(() -> {
+            boolean ok;
+            if (action == 0) {
+                ((android.media.AudioManager) getSystemService(AUDIO_SERVICE)).adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,
+                        a.equals("volup") ? android.media.AudioManager.ADJUST_RAISE : android.media.AudioManager.ADJUST_LOWER,
+                        android.media.AudioManager.FLAG_SHOW_UI);
+                ok = true;
+            } else ok = performGlobalAction(action);
+            if (cursor != null) cursor.label(ok ? label : label + " (not supported)");
+            log(this, "gesture " + a + (ok ? " OK" : " refused"));
+        });
+        return true;
     }
 
     private boolean clickNodeAt(int x, int y) {

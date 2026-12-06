@@ -22,12 +22,11 @@
 <button id="start">Start</button>
 <button id="recal" hidden>Calibrate again</button>
 <div id="wrap"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
-<small>Tap: touch the TV, wait for the green dot (¼ s), lift your hand. Sliding does not tap; holding 1.5 s also taps. Right-edge bar (▲ ▼ ◀ ▶ OK Back Home) works like a remote: tap it, or hold to repeat. The preview shows the zoomed TV area. Keep this page open; the iPad will stay awake.</small>
+<small>☝️ Point = move cursor · 🤏 Pinch & let go = open · 🤏 Pinch & drag = arrow keys · 🖐️ Open-hand swipe: ← Back, → Home, ↑ Volume +, ↓ Volume −. The preview shows the zoomed TV area. Keep this page open; the iPad will stay awake.</small>
 
 <script>
 // CORE-START (pure logic, tested with node)
 const TARGETS = [[.1, .1], [.9, .1], [.9, .9], [.1, .9]]; // must match CursorView.TARGETS
-const TOOL_X = 0.92, TOOL_Y0 = 0.1, TOOL_Y1 = 0.9;           // remote-control bar, must match CursorView
 
 // 3x3 perspective transform taking 4 src points to 4 dst points (camera view -> TV screen).
 function homography(src, dst) {
@@ -94,38 +93,57 @@ function brightBox(a, b, w, h, margin) {
   const X1 = Math.min(1, x1 / w + mx), Y1 = Math.min(1, y1 / h + my);
   return { x: X0, y: Y0, w: X1 - X0, h: Y1 - Y0 };
 }
-// Touch-and-lift tap. Touch and pause `stable` ms (cursor turns green = armed), then lift: the hand disappears / leaves
-// the TV for `lostMs`, or jumps away more than `jump` within `jumpMs` -> click where you touched. A slow slide re-aims, no click.
-// Holding `hold` ms also clicks (backup); with `repeat` (control bar) holding keeps clicking every `hold` ms.
-function makeTap(radius, aspect, o) {
-  let ax = 0, ay = 0, start = null, lost = null, left = null, clicked = false;
-  const dist = (x, y) => Math.hypot(x - ax, (y - ay) * aspect);
-  const reset = () => { start = null; lost = null; left = null; clicked = false; };
-  return function step(x, y, t, tool) {
-    const hold = tool ? o.toolHold : o.hold;
-    const armed = start !== null && !clicked && (left ?? t) - start >= o.stable;
-    if (x == null) {                                   // hand gone or off the TV
-      if (!armed) { reset(); return { p: 0 }; }
-      if (lost === null) lost = t;
-      if (t - lost >= o.lostMs) { reset(); return { p: 0, click: true, x: ax, y: ay }; }
-      return { p: 0, armed: true };
+// Hand shape from MediaPipe landmarks (x,y already in pixels). 0 wrist, 4 thumb tip, 8 index tip, 9 middle knuckle.
+function handPose(L) {
+  const d = (i, j) => Math.hypot(L[i].x - L[j].x, L[i].y - L[j].y);
+  const size = d(0, 9) || 1;
+  const ext = (tip, pip) => d(0, tip) > d(0, pip) * 1.15;          // finger straight: tip farther from wrist than its middle joint
+  const fingers = [ext(8, 6), ext(12, 10), ext(16, 14), ext(20, 18)].filter(Boolean).length;
+  const pinch = d(4, 8) / size;                                    // thumb tip to index tip, relative to hand size
+  return { pinch, open: fingers === 4 && d(4, 5) / size > 0.5 };   // open palm: 4 fingers straight + thumb out
+}
+
+// Gestures. Each frame f = {t, tip:[x,y]|null (index tip on TV 0..1), palm:[x,y]|null, open, pinch}.
+// Point = cursor. Pinch & release = click where you pointed just before. Pinch & drag = arrow keys.
+// Open hand swipe: left = back, right = home, up/down = volume.
+function makeGestures(o) {
+  let hist = [], pinch = null, palm = [], cool = 0;
+  return function step(f) {
+    const out = { cursor: null, pinched: false };
+    if (f.open && f.palm) {
+      pinch = null; hist = [];
+      palm.push({ t: f.t, x: f.palm[0], y: f.palm[1] });
+      palm = palm.filter(p => f.t - p.t <= o.swipeMs);
+      if (f.t >= cool && palm.length >= 3) {
+        const dx = f.palm[0] - palm[0].x, dy = (f.palm[1] - palm[0].y) * o.aspect;  // both in TV widths
+        if (Math.abs(dx) >= o.swipe && Math.abs(dx) > 2 * Math.abs(dy)) out.key = dx < 0 ? 'back' : 'home';
+        else if (Math.abs(dy) >= o.swipe * 0.6 && Math.abs(dy) > 2 * Math.abs(dx)) out.key = dy < 0 ? 'volup' : 'voldown';
+        if (out.key) { cool = f.t + o.cooldown; palm = []; }
+      }
+      return out;
     }
-    lost = null;
-    if (start === null) { ax = x; ay = y; start = t; return { p: 0 }; }
-    const d = dist(x, y);
-    if (d <= radius && left === null) {                // still touching
-      const held = t - start;
-      if (held >= hold && (!clicked || tool)) { clicked = true; start = t; return { p: 1, click: true, x: ax, y: ay }; }
-      return { p: clicked ? 0 : Math.min(1, held / hold), armed: !clicked && held >= o.stable };
+    palm = [];
+    if (!f.tip) { pinch = null; hist = []; return out; }
+    const pinched = pinch ? f.pinch < o.pinchOut : f.pinch < o.pinchIn;   // hysteresis: no flicker at the edge
+    if (pinched) {
+      if (!pinch) {  // aim where the finger was just before the thumb moved in
+        const before = hist.find(h => f.t - h.t <= o.lookback) || { x: f.tip[0], y: f.tip[1] };
+        pinch = { x: before.x, y: before.y, ax: f.tip[0], ay: f.tip[1], dragged: false };
+      }
+      const dx = f.tip[0] - pinch.ax, dy = (f.tip[1] - pinch.ay) * o.aspect;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) >= o.dragStep) {
+        out.key = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+        pinch.ax = f.tip[0]; pinch.ay = f.tip[1]; pinch.dragged = true;
+      }
+      out.pinched = true; out.cursor = [pinch.x, pinch.y];
+      return out;
     }
-    if (armed) {                                       // moving away after a touch: lift or slide?
-      if (left === null) left = t;
-      if (d >= o.jump) { const c = { p: 0, click: true, x: ax, y: ay }; reset(); ax = x; ay = y; start = t; return c; }
-      if (t - left < o.jumpMs) return { p: 0, armed: true };
-    }
-    ax = x; ay = y; start = t; left = null; clicked = false;  // slide: aim at the new spot
-    return { p: 0 };
-  }
+    if (pinch) { if (!pinch.dragged) out.click = [pinch.x, pinch.y]; pinch = null; }
+    hist.push({ t: f.t, x: f.tip[0], y: f.tip[1] });
+    hist = hist.filter(h => f.t - h.t <= 500);
+    out.cursor = f.tip;
+    return out;
+  };
 }
 // CORE-END
 
@@ -139,7 +157,7 @@ function main() {
 
   let H = null, calPts = [], calStep = -1, zoom = null;  // zoom: TV area of the camera image, {x,y,w,h} 0..1
   const crop = document.createElement('canvas'), cctx = crop.getContext('2d', { willReadFrequently: true });      // calStep 0..3 while calibrating, -1 when running
-  let dwell, tap, sx = null, sy = null, busy = false, lastSend = 0, failed = false;
+  let dwell, gestures, sx = null, sy = null, busy = false, lastSend = 0, failed = false;
   try { const s = JSON.parse(localStorage.getItem('tvtouch')); if (s && s.H) { H = s.H; calPts = s.pts; zoom = s.zoom || null; } } catch (e) {}
 
   function send(path, force) {
@@ -152,7 +170,7 @@ function main() {
       .finally(() => { busy = false; });
   }
   const r = v => v.toFixed(4);
-  const runText = 'Ready ✅ Touch the TV, wait for the green dot, then lift your hand to tap.';
+  const runText = 'Ready ✅ Point to move · Pinch to open · Pinch+drag to move around · Open-hand swipe ← Back, → Home, ↑↓ Volume';
   const calText = () => `Calibration ${calStep + 1} of 4: touch the red dot on the TV and hold still for 2 seconds.`;
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -184,12 +202,12 @@ function main() {
   }
   function startRunning() {
     calStep = -1; sx = sy = null;
-    // radius/jump in TV widths (0.03 ~ 58 px on a 1080p TV)
-    tap = makeTap(0.03, 9 / 16, { stable: 250, hold: 1500, toolHold: 700, lostMs: 120, jump: 0.12, jumpMs: 250 });
+    gestures = makeGestures({ pinchIn: 0.3, pinchOut: 0.45, lookback: 150, dragStep: 0.08,
+                              swipe: 0.25, swipeMs: 450, cooldown: 700, aspect: 9 / 16 });
     say(runText);
   }
 
-  function onFinger(tip, now) {   // tip: [x,y] in camera 0..1, or null
+  function onFinger(tip, hand, now) {   // tip: [x,y] in camera 0..1 or null; hand: {palm, open, pinch} or null
     if (calStep >= 0) {
       const d = tip ? dwell(tip[0], tip[1], now) : dwell(null);
       send(`/s?x=-1&y=-1&p=${r(d.p)}&t=${calStep}`, d.click);
@@ -206,25 +224,21 @@ function main() {
       }
       return;
     }
-    let pt = tip && applyH(H, tip[0], tip[1]);
-    if (pt && (pt[0] < -0.05 || pt[0] > 1.05 || pt[1] < -0.05 || pt[1] > 1.05)) pt = null; // finger is off the TV
-    if (!pt) {
-      sx = sy = null;
-      const d = tap(null, null, now);
-      if (d.click) send(`/c?x=${r(d.x)}&y=${r(d.y)}`, true);
-      else if (!d.armed) send('/s?x=-1&y=-1&p=0&t=-1');  // keep the cursor shown for the brief "lift" moment
-      return;
-    }
-    const x = Math.min(1, Math.max(0, pt[0])), y = Math.min(1, Math.max(0, pt[1]));
-    sx = sx === null ? x : sx * 0.65 + x * 0.35;   // smooth out hand shake
-    sy = sy === null ? y : sy * 0.65 + y * 0.35;
-    const onTool = sx >= TOOL_X && sy >= TOOL_Y0 && sy < TOOL_Y1;
-    const d = tap(sx, sy, now, onTool);
-    if (d.click) send(`/c?x=${r(d.x)}&y=${r(d.y)}`, true);
-    else send(`/s?x=${r(sx)}&y=${r(sy)}&p=${r(d.p)}&t=${d.armed ? -3 : -1}`);  // t=-3: armed, cursor turns green
+    const onTV = p => p && p[0] >= -0.05 && p[0] <= 1.05 && p[1] >= -0.05 && p[1] <= 1.05 ? p : null;
+    const pt = onTV(tip && applyH(H, tip[0], tip[1]));
+    const palm = onTV(hand && applyH(H, hand.palm[0], hand.palm[1]));
+    if (pt) {
+      const x = Math.min(1, Math.max(0, pt[0])), y = Math.min(1, Math.max(0, pt[1]));
+      sx = sx === null ? x : sx * 0.65 + x * 0.35;   // smooth out hand shake
+      sy = sy === null ? y : sy * 0.65 + y * 0.35;
+    } else sx = sy = null;
+    const g = gestures({ t: now, tip: pt && [sx, sy], palm, open: !!hand && hand.open, pinch: hand ? hand.pinch : 9 });
+    if (g.key) send(`/k?a=${g.key}`, true);
+    if (g.click) send(`/c?x=${r(g.click[0])}&y=${r(g.click[1])}`, true);
+    else if (g.cursor) send(`/s?x=${r(g.cursor[0])}&y=${r(g.cursor[1])}&p=0&t=${g.pinched ? -3 : -1}`);  // t=-3: pinching, cursor turns green
+    else send('/s?x=-1&y=-1&p=0&t=-1');
   }
 
-  // Preview: when zoomed, show only the TV area, enlarged, so you see what the tracker sees.
   function draw(tip) {
     const z = zoom || { x: 0, y: 0, w: 1, h: 1 };
     const vw = video.videoWidth, vh = video.videoHeight;
@@ -292,7 +306,13 @@ function main() {
         const res = hands.detectForVideo(src, now);
         const lm = res.landmarks && res.landmarks[0];
         const tip = lm ? [z.x + lm[8].x * z.w, z.y + lm[8].y * z.h] : null;  // landmark 8 = index fingertip
-        if (calStep !== -2) onFinger(tip, now);
+        let hand = null;
+        if (lm) {  // landmarks in pixels of the analysed image, so shape checks aren't skewed by the zoom box's aspect
+          const sw = zoom ? crop.width : video.videoWidth, sh = zoom ? crop.height : video.videoHeight;
+          const P = lm.map(q => ({ x: q.x * sw, y: q.y * sh }));
+          hand = Object.assign(handPose(P), { palm: [z.x + lm[9].x * z.w, z.y + lm[9].y * z.h] });
+        }
+        if (calStep !== -2) onFinger(tip, hand, now);
         draw(tip);
       }
       requestAnimationFrame(loop);
